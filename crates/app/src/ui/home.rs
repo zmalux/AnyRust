@@ -305,7 +305,9 @@ impl App {
             return;
         }
         theme::card(ui, |ui| {
-            if !p.control {
+            if !p.can_control {
+                ui.label("Este celular controla outros aparelhos e pode mostrar a própria tela. Para ele também ser controlado, use a versão de controle total.");
+            } else if !p.control {
                 ui.label("Para controlarem este celular, ative o AnyRust em Acessibilidade. Sem isso, quem se conectar só vê a tela.");
                 if theme::primary(ui, true, "Abrir Acessibilidade").clicked() {
                     self.shell.open_control_settings();

@@ -38,6 +38,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     typed: Vec::new(),
     insets: (0, 0),
 });
+static CAN_CONTROL: OnceLock<bool> = OnceLock::new();
 static VM: OnceLock<JavaVM> = OnceLock::new();
 static UI: OnceLock<egui::Context> = OnceLock::new();
 
@@ -157,6 +158,7 @@ impl Shell for AndroidShell {
         Some(Permissions {
             capture: s.capture.is_some(),
             control: s.control.is_some(),
+            can_control: *CAN_CONTROL.get().unwrap_or(&false),
         })
     }
     fn request_capture(&self) {
@@ -238,7 +240,11 @@ fn android_main(app: AndroidApp) {
     let global = java(|env| env.new_global_ref(&activity));
     std::mem::forget(activity);
     match global {
-        Ok(g) => STATE.lock().unwrap().activity = Some(g),
+        Ok(g) => {
+            let can = java(|env| env.call_method(&g, "canBeControlled", "()Z", &[])?.z());
+            let _ = CAN_CONTROL.set(can.unwrap_or(false));
+            STATE.lock().unwrap().activity = Some(g);
+        }
         Err(e) => log::error!("activity: {e:#}"),
     }
     let dir: PathBuf = app.internal_data_path().unwrap_or_else(|| "/data".into());

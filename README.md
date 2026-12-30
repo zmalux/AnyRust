@@ -50,12 +50,22 @@ Na mesma rede, o ID basta: um aparelho acha o outro sozinho. Também dá para
 digitar o endereço IP. Para acessar pela internet, veja
 [Servidor](#servidor-para-acessar-de-fora).
 
-Para controlar um **celular**, ele precisa de duas autorizações: ativar o AnyRust em
-Acessibilidade, uma vez, e confirmar o compartilhamento da tela quando aceitar a
-conexão. O Android não
-deixa nenhum aplicativo pular essa etapa. Em alguns aparelhos, um APK instalado
-por fora da loja só pode ativar a Acessibilidade depois de abrir as informações
-do app, tocar nos três pontos e escolher **Permitir configurações restritas**.
+### Qual APK instalar
+
+| Arquivo | O celular controla outros | O celular mostra a tela | O celular é controlado |
+|---|---|---|---|
+| `AnyRust.apk` | Sim | Sim | Não |
+| `AnyRust-controle-total.apk` | Sim | Sim | Sim |
+
+O segundo usa o serviço de Acessibilidade, a única forma de um app comum tocar na
+tela de outro. Em alguns países, o Brasil entre eles, o Play Protect bloqueia
+apps com esse serviço quando o APK vem da internet. A instalação por cabo USB está
+em [docs/instalar-no-celular.md](docs/instalar-no-celular.md).
+
+Para ser controlado, o celular precisa de duas autorizações: ativar o AnyRust em
+Acessibilidade, uma vez, e confirmar o compartilhamento da tela ao aceitar a
+conexão. Se o Android disser que a configuração é restrita, abra as informações do
+app, toque nos três pontos e escolha **Permitir configurações restritas**.
 
 ### Gestos no celular controlando um PC
 
@@ -151,7 +161,7 @@ cargo test --workspace
 
 É preciso Rust 1.95 ou mais novo e um compilador C++. No Linux, instale também
 `libxkbcommon-dev`. Para o APK, defina `ANDROID_HOME` e rode
-`scripts/build-apk.sh`.
+`scripts/build-apk.sh`, com `CONTROLE=1` para a versão de controle total.
 
 ```
 crates/core      protocolo, rede, criptografia, vídeo e gestos

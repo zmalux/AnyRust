@@ -21,5 +21,5 @@ final class Bridge {
     static native void capture(CaptureService service);
 
     /** Serviço de toque ligado, ou null quando é desligado. */
-    static native void control(ControlService service);
+    static native void control(Object service);
 }

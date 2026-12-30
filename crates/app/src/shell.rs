@@ -14,6 +14,8 @@ pub enum Typed {
 pub struct Permissions {
     pub capture: bool,
     pub control: bool,
+    /// Esta versão do app traz o serviço de toque.
+    pub can_control: bool,
 }
 
 pub trait Shell: Send + Sync + 'static {

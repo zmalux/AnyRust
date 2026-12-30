@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gera dist/AnyRust.apk.
+# Gera dist/AnyRust.apk ou, com CONTROLE=1, dist/AnyRust-controle-total.apk.
 #
 # Precisa de: Rust, cargo-ndk, JDK 17+, e ANDROID_HOME com
 # platforms;android-34, build-tools;35.0.0 (ou mais novo) e um NDK.
@@ -17,6 +17,10 @@ ABIS="${ABIS:-arm64-v8a armeabi-v7a}"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 IFS=. read -r MA MI PA <<<"$VERSION"
 CODE=$((MA * 10000 + MI * 100 + PA))
+
+# Sem CONTROLE=1, o APK não traz o serviço de Acessibilidade: o celular controla
+# outros aparelhos e mostra a tela, mas não pode ser controlado.
+CONTROLE="${CONTROLE:-0}"
 
 OUT=target/apk
 rm -rf "$OUT"
@@ -41,12 +45,22 @@ for a in $ABIS; do
         "$LLVM/sysroot/usr/lib/$triple/libc++_shared.so"
 done
 
-"$TOOLS/aapt2" compile --dir android/res -o "$OUT/res.zip"
-"$TOOLS/aapt2" link -o "$OUT/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml \
+cp -r android/res "$OUT/res"
+if [ "$CONTROLE" = 1 ]; then
+    cp android/AndroidManifest.xml "$OUT/AndroidManifest.xml"
+    NAME=AnyRust-controle-total
+else
+    sed '/<!-- controle -->/,/<!-- \/controle -->/d' android/AndroidManifest.xml >"$OUT/AndroidManifest.xml"
+    rm "$OUT/res/xml/control.xml"
+    NAME=AnyRust
+fi
+"$TOOLS/aapt2" compile --dir "$OUT/res" -o "$OUT/res.zip"
+"$TOOLS/aapt2" link -o "$OUT/base.apk" -I "$JAR" --manifest "$OUT/AndroidManifest.xml" \
     --min-sdk-version 26 --target-sdk-version 34 \
     --version-code "$CODE" --version-name "$VERSION" --java "$OUT/gen" "$OUT/res.zip"
 
 find android/java "$OUT/gen" -name '*.java' >"$OUT/sources"
+if [ "$CONTROLE" != 1 ]; then sed -i '/ControlService.java$/d' "$OUT/sources"; fi
 javac -nowarn -source 11 -target 11 -encoding UTF-8 -classpath "$JAR" \
     -d "$OUT/classes" "@$OUT/sources"
 find "$OUT/classes" -name '*.class' >"$OUT/classlist"
@@ -64,6 +78,6 @@ if [ ! -f "$KS" ]; then
         -alias anyrust -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=AnyRust teste"
 fi
 "$TOOLS/zipalign" -f -P 16 4 "$OUT/base.apk" "$OUT/aligned.apk"
-"$TOOLS/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --out dist/AnyRust.apk "$OUT/aligned.apk"
-"$TOOLS/apksigner" verify --min-sdk-version 26 dist/AnyRust.apk
-ls -lh dist/AnyRust.apk
+"$TOOLS/apksigner" sign --ks "$KS" --ks-pass env:KS_PASS --out "dist/$NAME.apk" "$OUT/aligned.apk"
+"$TOOLS/apksigner" verify --min-sdk-version 26 "dist/$NAME.apk"
+ls -lh "dist/$NAME.apk"

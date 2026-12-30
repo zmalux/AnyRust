@@ -145,6 +145,16 @@ public final class MainActivity extends NativeActivity {
         }
     }
 
+    /** A versão sem Acessibilidade não traz o serviço de toque. */
+    boolean canBeControlled() {
+        try {
+            Class.forName("io.github.zmalux.anyrust.ControlService");
+            return true;
+        } catch (ClassNotFoundException e) {
+            return false;
+        }
+    }
+
     void openControlSettings() {
         runOnUiThread(() -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
     }
