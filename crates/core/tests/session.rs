@@ -14,7 +14,7 @@ use anyrust_core::{
     protocol::*,
     rendezvous::Server,
     video::{SoftwareVideo, TestPattern},
-    viewer::{Phase, Viewer},
+    viewer::{Entry, Phase, Viewer},
 };
 
 #[derive(Default)]
@@ -51,6 +51,7 @@ impl HostPlatform for Fake {
                 height: 720,
             }],
             can_control: true,
+            perms: Perms::default(),
         }
     }
     fn open_video(&self, _: u8, q: Quality, bitrate: u32) -> Result<Box<dyn VideoSource>> {
@@ -77,6 +78,8 @@ struct Device {
     dir: PathBuf,
     online: Arc<Mutex<bool>>,
     approvals: Arc<Mutex<Option<bool>>>,
+    trusted: Arc<Mutex<Vec<String>>>,
+    asked: Arc<Mutex<u32>>,
 }
 
 fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
@@ -85,6 +88,9 @@ fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
     let online = Arc::new(Mutex::new(false));
     let approvals = Arc::new(Mutex::new(None::<bool>));
     let (o, a) = (online.clone(), approvals.clone());
+    let trusted = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::new(Mutex::new(0));
+    let (tr, ak) = (trusted.clone(), asked.clone());
     let node = Node::start(
         NodeConfig {
             identity: Identity::generate().unwrap(),
@@ -94,6 +100,10 @@ fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
             port: 0,
             sharing: true,
             ask_approval: false,
+            interactive: true,
+            discoverable: true,
+            perms: Perms::default(),
+            trusted: Vec::new(),
             force_relay,
         },
         Arc::new(Fake {
@@ -103,8 +113,16 @@ fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
         move |e| match e {
             NodeEvent::Server(s) => *o.lock().unwrap() = s == ServerStatus::Online,
             NodeEvent::ApprovalNeeded { reply, .. } => {
-                let _ = reply.send(a.lock().unwrap().unwrap());
+                *ak.lock().unwrap() += 1;
+                match *a.lock().unwrap() {
+                    Some(yes) => {
+                        let _ = reply.send(yes.then(Perms::default));
+                    }
+                    // Ninguém responde: segura o pedido aberto.
+                    None => std::mem::forget(reply),
+                }
             }
+            NodeEvent::Trusted { fingerprint, .. } => tr.lock().unwrap().push(fingerprint),
             _ => {}
         },
     )
@@ -115,6 +133,8 @@ fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
         dir,
         online,
         approvals,
+        trusted,
+        asked,
     }
 }
 
@@ -149,7 +169,12 @@ async fn direct_session_carries_everything() {
     let me = device("x", None, false);
     let v = me
         .node
-        .connect(&by_ip(&host), "segredo", Quality::Balanced, || {})
+        .connect(
+            &by_ip(&host),
+            Entry::password("segredo"),
+            Quality::Balanced,
+            || {},
+        )
         .unwrap();
     until("vídeo", 15, || v.stats().frames > 30).await;
     assert_eq!(v.phase(), Phase::Active);
@@ -175,7 +200,15 @@ async fn direct_session_carries_everything() {
         let l = host.log.lock().unwrap();
         assert!(l.moves.contains(&(100, 200)) || l.moves.is_empty());
         assert_eq!(l.inputs[2], Input::Text("ação ç ã €".into()));
-        assert!(matches!(l.inputs[1], Input::Button { down: false, x: 300, y: 400, .. }));
+        assert!(matches!(
+            l.inputs[1],
+            Input::Button {
+                down: false,
+                x: 300,
+                y: 400,
+                ..
+            }
+        ));
     }
 
     v.send_clipboard("de lá pra cá".into());
@@ -186,7 +219,10 @@ async fn direct_session_carries_everything() {
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert_eq!(v.take_clipboard(), None, "não deve devolver o eco");
     host.log.lock().unwrap().clipboard = Some("resposta".into());
-    until("volta", 5, || v.take_clipboard().as_deref() == Some("resposta")).await;
+    until("volta", 5, || {
+        v.take_clipboard().as_deref() == Some("resposta")
+    })
+    .await;
 
     std::fs::create_dir_all(&me.dir).unwrap();
     let f = me.dir.join("foto.bin");
@@ -213,17 +249,144 @@ async fn direct_session_carries_everything() {
 async fn wrong_password_is_refused_and_then_throttled() {
     let host = device("certa", None, false);
     let me = device("x", None, false);
-    let mut last = String::new();
-    for _ in 0..6 {
-        let v = me
-            .node
-            .connect(&by_ip(&host), "errada", Quality::Fast, || {})
-            .unwrap();
-        last = ended(&v).await;
+    let v = me
+        .node
+        .connect(
+            &by_ip(&host),
+            Entry::password("errada"),
+            Quality::Fast,
+            || {},
+        )
+        .unwrap();
+    until("pedir de novo", 10, || {
+        v.phase() == Phase::Password { wrong: true }
+    })
+    .await;
+    until("bloqueio", 20, || {
         assert_eq!(v.stats().frames, 0);
         assert!(v.info().is_none(), "nada vaza antes da senha");
+        if v.phase() == (Phase::Password { wrong: true }) {
+            v.use_password("errada", false);
+        }
+        matches!(v.phase(), Phase::Ended(_))
+    })
+    .await;
+    assert!(ended(&v).await.starts_with("Muitas tentativas"));
+}
+
+fn ask(from: &Device, to: &Device) -> Viewer {
+    from.node
+        .connect(&by_ip(to), Entry::default(), Quality::Fast, || {})
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_password_the_owner_decides() {
+    let host = device("", None, false);
+    let me = device("", None, false);
+    let v = ask(&me, &host);
+    until("pedido", 10, || {
+        v.phase() == Phase::WaitingApproval { password: false }
+    })
+    .await;
+    assert!(v.info().is_none(), "nada vaza antes de aceitarem");
+    // Só um pedido por vez.
+    let other = device("", None, false);
+    assert!(ended(&ask(&other, &host)).await.contains("outra sessão"));
+    v.close();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    *host.approvals.lock().unwrap() = Some(true);
+    let v = ask(&me, &host);
+    until("vídeo", 15, || v.stats().frames > 5).await;
+
+    // O dono tira o controle no meio da sessão.
+    let p = Perms {
+        control: false,
+        clipboard: false,
+        files: false,
+    };
+    host.node.set_perms(p);
+    until("aviso", 5, || v.info().unwrap().perms == p).await;
+    assert!(!v.info().unwrap().can_control);
+    host.log.lock().unwrap().inputs.clear();
+    v.input(Input::Text("não pode".into()));
+    v.send_clipboard("nem isso".into());
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    {
+        let l = host.log.lock().unwrap();
+        assert!(
+            l.inputs.iter().all(|i| *i == Input::ReleaseAll),
+            "{:?}",
+            l.inputs
+        );
+        assert_eq!(l.clipboard, None);
     }
-    assert!(last.starts_with("Muitas tentativas"), "{last}");
+
+    // A rede cai: volta sozinho, sem perguntar e sem recuperar o controle.
+    let asked = *host.asked.lock().unwrap();
+    v.cut();
+    until("queda", 5, || v.phase() == Phase::Reconnecting).await;
+    until("volta", 10, || v.phase() == Phase::Active).await;
+    assert_eq!(*host.asked.lock().unwrap(), asked);
+    assert_eq!(v.info().unwrap().perms, p);
+    // Encerrada pelo dono, não volta.
+    host.node.end_session();
+    ended(&v).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_refusals_stop_the_requests() {
+    let host = device("", None, false);
+    let me = device("", None, false);
+    *host.approvals.lock().unwrap() = Some(false);
+    for _ in 0..3 {
+        assert!(ended(&ask(&me, &host)).await.contains("recusou"));
+    }
+    assert!(
+        ended(&ask(&me, &host))
+            .await
+            .starts_with("Muitas tentativas")
+    );
+    assert_eq!(*host.asked.lock().unwrap(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn password_while_waiting_and_then_never_again() {
+    let host = device("segredo", None, false);
+    let me = device("", None, false);
+    let v = ask(&me, &host);
+    until("pedido", 10, || {
+        v.phase() == Phase::WaitingApproval { password: true }
+    })
+    .await;
+    v.use_password("segredo", true);
+    until("sessão", 10, || v.phase() == Phase::Active).await;
+    assert_eq!(host.trusted.lock().unwrap().len(), 1);
+    v.close();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let asked = *host.asked.lock().unwrap();
+    let v = ask(&me, &host);
+    until("direto", 10, || v.phase() == Phase::Active).await;
+    assert_eq!(*host.asked.lock().unwrap(), asked);
+    v.close();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Sem senha no aparelho, a lista de conhecidos deixa de valer.
+    host.node.set_password(String::new());
+    let v = ask(&me, &host);
+    until("pergunta", 10, || {
+        matches!(v.phase(), Phase::WaitingApproval { .. })
+    })
+    .await;
+    v.close();
+    // Só com senha: ninguém é incomodado.
+    host.node.set_interactive(false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let v = ask(&me, &host);
+    until("senha", 10, || {
+        v.phase() == Phase::Password { wrong: false }
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -233,7 +396,7 @@ async fn owner_decides_and_only_one_session_at_a_time() {
     let (a, b) = (device("x", None, false), device("x", None, false));
     let go = |d: &Device| {
         d.node
-            .connect(&by_ip(&host), "s", Quality::Fast, || {})
+            .connect(&by_ip(&host), Entry::password("s"), Quality::Fast, || {})
             .unwrap()
     };
     *host.approvals.lock().unwrap() = Some(false);
@@ -264,7 +427,12 @@ async fn through_server(force_relay: bool) {
     .await;
     let v = me
         .node
-        .connect(&host.node.id().to_string(), "s", Quality::Fast, || {})
+        .connect(
+            &host.node.id().to_string(),
+            Entry::password("s"),
+            Quality::Fast,
+            || {},
+        )
         .unwrap();
     until("vídeo", 15, || v.stats().frames > 20).await;
     assert_eq!(v.stats().relayed, force_relay);
@@ -285,7 +453,7 @@ async fn unknown_id_gives_a_clear_message() {
     let me = device("x", None, false);
     let v = me
         .node
-        .connect("9 999 999 999", "s", Quality::Fast, || {})
+        .connect("9 999 999 999", Entry::password("s"), Quality::Fast, || {})
         .unwrap();
     assert!(ended(&v).await.contains("não encontrado"));
 }

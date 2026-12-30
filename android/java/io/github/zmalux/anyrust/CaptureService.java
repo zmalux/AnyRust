@@ -71,7 +71,7 @@ public final class CaptureService extends Service {
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_share)
                 .setContentTitle("O AnyRust pode mostrar esta tela")
-                .setContentText("Quem tiver o ID e a senha consegue se conectar.")
+                .setContentText("Só entra quem você aceitar ou quem tiver a sua senha.")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "Parar", stop).build())

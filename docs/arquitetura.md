@@ -26,13 +26,27 @@ O relay copia pacotes UDP entre dois endereços que apresentaram o mesmo passe d
 1. TLS 1.3 com certificado dos dois lados. Cada um prova ter a própria chave.
 2. O ID (10 dígitos) é um resumo SHA-256 do certificado. Conectando por ID, o app
    recalcula e compara.
-3. SPAKE2 com a senha gera uma chave comum. Cada lado envia um HMAC dessa chave
-   sobre um valor exportado da sessão TLS.
+3. Quem acessa entra de um destes jeitos:
+   - **Pedido.** A pessoa do outro lado aceita na tela e escolhe as permissões.
+   - **Senha.** SPAKE2 gera uma chave comum, e cada lado envia um HMAC dela sobre
+     um valor exportado da sessão TLS.
+   - **Entrada automática.** O aparelho acessado guardou o SHA-256 do certificado
+     de quem já entrou com a senha e marcou essa opção. Vale enquanto a senha não
+     mudar e a aprovação manual estiver desligada.
+   - **Retomada.** Se a rede cair, um segredo da sessão vale por 90 segundos.
 
-O passo 3 é a garantia de verdade. O ID tem cerca de 33 bits e alguém com
-recursos conseguiria gerar um igual, mas sem a senha a confirmação falha, dos dois
-lados. Num ataque de intermediário há duas sessões TLS, com valores exportados
-diferentes, e a confirmação também falha.
+O ID tem cerca de 33 bits, e alguém com recursos conseguiria gerar um certificado
+com o mesmo ID. Com senha isso não adianta: a confirmação falha, dos dois lados.
+Num ataque de intermediário há duas sessões TLS, com valores exportados
+diferentes, e ela também falha. No pedido sem senha, a primeira conexão confia no
+ID e na pessoa que aceita. Depois dela, quem acessa guarda o certificado inteiro
+do outro e recusa um diferente.
+
+## Permissões
+
+Controle, área de transferência e arquivos são conferidos no aparelho acessado, a
+cada mensagem. Mudar uma permissão no meio da sessão vale na hora e solta as teclas
+que estiverem apertadas.
 
 ## Canais
 

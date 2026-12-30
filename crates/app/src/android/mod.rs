@@ -21,7 +21,6 @@ use winit::platform::android::activity::AndroidApp;
 
 use crate::shell::{Permissions, Shell, Typed};
 
-
 /// Estado compartilhado com os serviços do Android, que vivem fora da janela.
 #[derive(Default)]
 struct State {
@@ -50,7 +49,9 @@ fn repaint() {
 
 /// Executa `f` ligado à máquina virtual e transforma exceções Java em erros.
 fn java<R>(f: impl FnOnce(&mut JNIEnv<'_>) -> jni::errors::Result<R>) -> Result<R> {
-    let vm = VM.get().ok_or_else(|| anyhow!("a JVM ainda não está pronta"))?;
+    let vm = VM
+        .get()
+        .ok_or_else(|| anyhow!("a JVM ainda não está pronta"))?;
     // Fica ligada até a thread acabar: ligar e desligar a cada chamada custa caro.
     let mut env = vm.attach_current_thread_permanently()?;
     let r = env.with_local_frame(16, |env| {
@@ -192,6 +193,24 @@ fn copy(text: &str) {
     });
     if let Err(e) = r {
         tracing::warn!("copiar: {e:#}");
+    }
+}
+
+/// Notificação de pedido de conexão; `None` tira a que estiver aberta.
+pub fn alert(name: Option<&str>) {
+    let Some(a) = STATE.lock().unwrap().activity.clone() else {
+        return;
+    };
+    let r = java(|env| {
+        let t = match name {
+            Some(n) => env.new_string(n)?.into(),
+            None => JObject::null(),
+        };
+        env.call_method(&a, "alert", "(Ljava/lang/String;)V", &[(&t).into()])
+            .map(|_| ())
+    });
+    if let Err(e) = r {
+        tracing::warn!("aviso: {e:#}");
     }
 }
 

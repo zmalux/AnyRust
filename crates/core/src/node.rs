@@ -8,7 +8,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -26,7 +26,7 @@ use crate::{
     protocol::*,
     relay,
     rendezvous::{FromServer, PeerInfo, Ticket, ToServer},
-    viewer::{Phase, Viewer},
+    viewer::{Entry, Phase, UsePassword, Viewer},
     wire,
 };
 
@@ -43,7 +43,15 @@ pub struct NodeConfig {
     pub server: Option<String>,
     pub port: u16,
     pub sharing: bool,
+    /// Pergunta mesmo a quem sabe a senha.
     pub ask_approval: bool,
+    /// Aceita pedidos sem senha, respondidos na tela.
+    pub interactive: bool,
+    /// Aparece para outros AnyRust da rede local.
+    pub discoverable: bool,
+    pub perms: Perms,
+    /// Impressões digitais de quem entra sem perguntar.
+    pub trusted: Vec<String>,
     /// Ignora os caminhos diretos. Serve para testar o relay.
     pub force_relay: bool,
 }
@@ -61,16 +69,24 @@ pub enum NodeEvent {
     ApprovalNeeded {
         peer: DeviceId,
         name: String,
-        reply: oneshot::Sender<bool>,
+        knows_password: bool,
+        /// `None` recusa.
+        reply: oneshot::Sender<Option<Perms>>,
     },
     /// O pedido foi respondido, expirou ou foi cancelado.
     ApprovalClosed,
     WrongPassword {
         peer: DeviceId,
     },
+    /// Entrou com senha e pediu para não precisar mais dela.
+    Trusted {
+        fingerprint: String,
+        name: String,
+    },
     SessionStarted {
         peer: DeviceId,
         name: String,
+        perms: Perms,
     },
     SessionEnded {
         name: String,
@@ -90,8 +106,29 @@ pub(crate) struct Shared {
     name: Mutex<String>,
     sharing: AtomicBool,
     ask_approval: AtomicBool,
+    interactive: AtomicBool,
+    pub discoverable: AtomicBool,
+    default_perms: Mutex<Perms>,
+    perms: Mutex<Perms>,
+    trusted: Mutex<Vec<String>>,
+    pub asks: Mutex<host::Asks>,
+    resume: Mutex<Option<Resume>>,
+    /// Última conexão encerrada por quem está neste aparelho.
+    ended: Mutex<Option<usize>>,
     session: Mutex<Option<(DeviceId, Connection)>>,
 }
+
+/// Permite voltar a uma sessão que caiu sem perguntar de novo.
+struct Resume {
+    fingerprint: String,
+    secret: String,
+    perms: Perms,
+    /// `None` enquanto a sessão está de pé.
+    until: Option<Instant>,
+}
+
+/// Quanto tempo uma sessão que caiu pode ser retomada.
+const RESUME_WINDOW: Duration = Duration::from_secs(90);
 
 /// Libera a vaga de sessão ao sair.
 pub(crate) struct Slot {
@@ -110,10 +147,91 @@ impl Drop for Slot {
 
 impl Shared {
     pub fn info(&self) -> HostInfo {
+        let info = self.platform.info();
+        let perms = self.perms();
         HostInfo {
             name: self.name(),
-            ..self.platform.info()
+            can_control: info.can_control && perms.control,
+            perms,
+            ..info
         }
+    }
+    pub fn perms(&self) -> Perms {
+        *self.perms.lock().unwrap()
+    }
+    pub fn set_perms(&self, p: Perms) {
+        *self.perms.lock().unwrap() = p;
+        if let Some(r) = self.resume.lock().unwrap().as_mut() {
+            r.perms = p;
+        }
+    }
+    pub fn default_perms(&self) -> Perms {
+        *self.default_perms.lock().unwrap()
+    }
+    pub fn interactive(&self) -> bool {
+        self.interactive.load(Ordering::Relaxed)
+    }
+    /// A lista só vale enquanto houver senha: sem ela, ninguém entra sozinho.
+    pub fn is_trusted(&self, fingerprint: &str) -> bool {
+        !self.password().is_empty()
+            && !self.ask_approval()
+            && self
+                .trusted
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t == fingerprint)
+    }
+    pub fn trust(&self, fingerprint: &str) {
+        let mut t = self.trusted.lock().unwrap();
+        if !t.iter().any(|t| t == fingerprint) {
+            t.push(fingerprint.into());
+        }
+    }
+    pub fn in_session_with_other(&self, peer: DeviceId) -> bool {
+        let s = self.session.lock().unwrap();
+        s.as_ref()
+            .is_some_and(|(id, c)| *id != peer && c.close_reason().is_none())
+    }
+    pub fn new_resume(&self, fingerprint: &str) -> String {
+        let secret = format!("{:032x}", rand::random::<u128>());
+        *self.resume.lock().unwrap() = Some(Resume {
+            fingerprint: fingerprint.into(),
+            secret: secret.clone(),
+            perms: self.perms(),
+            until: None,
+        });
+        secret
+    }
+    pub fn resumable(&self, fingerprint: &str) -> Option<(String, Perms)> {
+        let r = self.resume.lock().unwrap();
+        r.as_ref()
+            .filter(|r| r.fingerprint == fingerprint)
+            .filter(|r| r.until.is_none_or(|t| Instant::now() < t))
+            .map(|r| (r.secret.clone(), r.perms))
+    }
+    pub fn session_over(&self, fingerprint: &str, dropped: bool) {
+        let mut r = self.resume.lock().unwrap();
+        // Uma sessão mais nova pode já ter ocupado o lugar.
+        if self
+            .session
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.1.close_reason().is_none())
+        {
+            return;
+        }
+        if dropped {
+            if let Some(r) = r.as_mut().filter(|r| r.fingerprint == fingerprint) {
+                r.until = Some(Instant::now() + RESUME_WINDOW);
+            }
+        } else {
+            *r = None;
+        }
+    }
+    pub fn ended_here(&self, conn: &Connection) -> bool {
+        *self.ended.lock().unwrap() == Some(conn.stable_id())
     }
     pub fn emit(&self, e: NodeEvent) {
         (self.events)(e);
@@ -186,10 +304,7 @@ impl Node {
         // até ela. Só a conexão digitando o IP precisa da porta padrão.
         let socket = net::bind_udp(cfg.port).or_else(|_| net::bind_udp(0))?;
         let port = socket.local_addr()?.port();
-        let endpoint = net::endpoint(
-            socket,
-            Some(net::server_config(&cfg.identity, ALPN_PEER)?),
-        )?;
+        let endpoint = net::endpoint(socket, Some(net::server_config(&cfg.identity, ALPN_PEER)?))?;
         let (server_tx, server_rx) = mpsc::unbounded_channel();
         let node = Arc::new(Self {
             shared: Arc::new(Shared {
@@ -200,6 +315,14 @@ impl Node {
                 name: Mutex::new(cfg.name),
                 sharing: cfg.sharing.into(),
                 ask_approval: cfg.ask_approval.into(),
+                interactive: cfg.interactive.into(),
+                discoverable: cfg.discoverable.into(),
+                default_perms: Mutex::new(cfg.perms),
+                perms: Mutex::new(cfg.perms),
+                trusted: Mutex::new(cfg.trusted),
+                asks: Mutex::default(),
+                resume: Mutex::new(None),
+                ended: Mutex::new(None),
                 session: Mutex::new(None),
             }),
             client: net::client_config(&cfg.identity, ALPN_PEER)?,
@@ -212,9 +335,13 @@ impl Node {
             rt: tokio::runtime::Handle::current(),
         });
         tokio::spawn(accept_loop(node.shared.clone(), endpoint));
-        let id = node.id();
+        let (id, s) = (node.id(), node.shared.clone());
         tokio::spawn(async move {
-            if let Err(e) = discovery::respond(id, port).await {
+            let hello = || {
+                let on = s.sharing() && s.discoverable.load(Ordering::Relaxed);
+                on.then(|| (Platform::current(), s.name()))
+            };
+            if let Err(e) = discovery::respond(id, port, hello).await {
                 tracing::warn!("busca na rede local desligada: {e:#}");
             }
         });
@@ -254,6 +381,33 @@ impl Node {
         self.shared.ask_approval.store(on, Ordering::Relaxed);
     }
 
+    pub fn set_interactive(&self, on: bool) {
+        self.shared.interactive.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_discoverable(&self, on: bool) {
+        self.shared.discoverable.store(on, Ordering::Relaxed);
+    }
+
+    /// Vale para as próximas sessões.
+    pub fn set_default_perms(&self, p: Perms) {
+        *self.shared.default_perms.lock().unwrap() = p;
+    }
+
+    /// Vale para a sessão que está acontecendo agora.
+    pub fn set_perms(&self, p: Perms) {
+        self.shared.set_perms(p);
+    }
+
+    pub fn set_trusted(&self, t: Vec<String>) {
+        *self.shared.trusted.lock().unwrap() = t;
+    }
+
+    /// Outros AnyRust na rede local.
+    pub async fn scan(&self, wait: Duration) -> Vec<discovery::Found> {
+        discovery::scan(self.id(), wait).await
+    }
+
     pub fn set_server(&self, s: Option<String>) {
         let _ = self.server_tx.send(ServerCmd::Use(s));
     }
@@ -261,6 +415,7 @@ impl Node {
     /// Encerra a sessão em que este aparelho está sendo controlado.
     pub fn end_session(&self) {
         if let Some((_, c)) = self.shared.session.lock().unwrap().take() {
+            *self.shared.ended.lock().unwrap() = Some(c.stable_id());
             c.close(host::CLOSE_BYE.into(), b"");
         }
     }
@@ -269,7 +424,7 @@ impl Node {
     pub fn connect(
         self: &Arc<Self>,
         target: &str,
-        password: &str,
+        entry: Entry,
         quality: Quality,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Viewer> {
@@ -279,16 +434,16 @@ impl Node {
         {
             bail!("esse é o ID deste próprio aparelho");
         }
-        let v = Viewer::new(quality, Box::new(wake));
-        let (me, viewer, password) = (self.clone(), v.clone(), password.to_string());
+        let v = Viewer::new(quality, entry, Box::new(wake));
+        let (me, viewer) = (self.clone(), v.clone());
         self.rt.spawn(async move {
-            let end = me.drive(&viewer, target, &password).await;
+            let end = me.drive(&viewer, target).await;
             viewer.set_phase(Phase::Ended(end));
         });
         Ok(v)
     }
 
-    async fn drive(&self, v: &Viewer, target: Target, password: &str) -> String {
+    async fn drive(&self, v: &Viewer, target: Target) -> String {
         let mut connected_before = false;
         let mut tries = 0;
         loop {
@@ -297,7 +452,10 @@ impl Node {
                 _ = v.stopped() => return "Sessão encerrada.".into(),
             };
             let r = match r {
-                Ok(p) => v.run(p.conn, p.relayed, &self.shared.name(), password).await,
+                Ok(p) => {
+                    let by_id = matches!(target, Target::Id(_));
+                    v.run(p.conn, p.relayed, &self.shared.name(), by_id).await
+                }
                 Err(e) => Err(e),
             };
             if matches!(v.phase(), Phase::Active) {
@@ -309,9 +467,26 @@ impl Node {
                 Err(e) => e,
             };
             debug!("tentativa falhou: {e:#}");
+            if v.is_stopped() {
+                return format!("{e}");
+            }
+            if e.is::<UsePassword>() {
+                v.set_phase(Phase::Connecting);
+                continue;
+            }
+            let denied = e.downcast_ref::<Denied>();
+            if let Some(d @ (Denied::WrongPassword | Denied::NeedsPassword)) = denied {
+                let wrong = *d == Denied::WrongPassword;
+                v.set_phase(Phase::Password { wrong });
+                tokio::select! {
+                    () = v.password_given() => {}
+                    () = v.stopped() => return "Sessão encerrada.".into(),
+                }
+                v.set_phase(Phase::Connecting);
+                continue;
+            }
             tries += 1;
-            let refused = e.downcast_ref::<Denied>().is_some();
-            if v.is_stopped() || refused || !connected_before || tries > RECONNECT_TRIES {
+            if denied.is_some() || !connected_before || tries > RECONNECT_TRIES {
                 return format!("{e}");
             }
             v.set_phase(Phase::Reconnecting);
@@ -348,7 +523,8 @@ impl Node {
         }
         let (tx, rx) = oneshot::channel();
         let asked = self.server_tx.send(ServerCmd::Lookup(id, tx)).is_ok();
-        let mut not_found = "Aparelho não encontrado. Confira o ID e se o AnyRust está aberto do outro lado.";
+        let mut not_found =
+            "Aparelho não encontrado. Confira o ID e se o AnyRust está aberto do outro lado.";
         if asked {
             // A busca local corre enquanto o servidor responde. Um relatório de
             // "não encontrado" do servidor não cancela a busca local.
@@ -414,8 +590,7 @@ impl Node {
             tokio::spawn(async move {
                 let r = async {
                     let cfg = net::server_config(&identity, ALPN_PEER)?;
-                    let ep =
-                        relay_endpoint(SocketAddr::new(server, t.port), t, Some(cfg)).await?;
+                    let ep = relay_endpoint(SocketAddr::new(server, t.port), t, Some(cfg)).await?;
                     let inc = tokio::time::timeout(Duration::from_secs(20), ep.accept())
                         .await?
                         .context("relay fechado")?;
@@ -522,7 +697,11 @@ fn split_host_port(s: &str, default: u16) -> Result<(String, u16)> {
         Some((h, p)) => (h, p.parse().context("porta inválida")?),
         None => (s, default),
     };
-    if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c)) {
+    if h.is_empty()
+        || !h
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
+    {
         bail!("endereço inválido: {s}");
     }
     Ok((h.to_string(), p))
@@ -546,7 +725,8 @@ async fn server_loop(
             }
             continue;
         };
-        node.shared.emit(NodeEvent::Server(ServerStatus::Connecting));
+        node.shared
+            .emit(NodeEvent::Server(ServerStatus::Connecting));
         let mut pending = Pending::new();
         let mut online = false;
         let r = serve_registration(&node, &addr, &mut cmds, &mut pending, &mut online).await;
@@ -593,7 +773,10 @@ async fn serve_registration(
     let cfg = net::client_config(&node.identity, ALPN_SERVER)?;
     let mut last = anyhow!("servidor não encontrado: {host}");
     let mut conn = None;
-    for a in tokio::net::lookup_host((host.as_str(), port)).await?.take(4) {
+    for a in tokio::net::lookup_host((host.as_str(), port))
+        .await?
+        .take(4)
+    {
         let c = node.endpoint.connect_with(cfg.clone(), a, "anyrust")?;
         match tokio::time::timeout(Duration::from_secs(5), c).await {
             Ok(Ok(c)) => {
@@ -685,11 +868,23 @@ mod tests {
             Target::parse(" 123 456 7890 ").unwrap(),
             Target::Id(DeviceId(1_234_567_890))
         );
-        assert_eq!(Target::parse("192.168.0.10").unwrap(), addr("192.168.0.10", DEFAULT_PORT));
-        assert_eq!(Target::parse("192.168.0.10:99").unwrap(), addr("192.168.0.10", 99));
+        assert_eq!(
+            Target::parse("192.168.0.10").unwrap(),
+            addr("192.168.0.10", DEFAULT_PORT)
+        );
+        assert_eq!(
+            Target::parse("192.168.0.10:99").unwrap(),
+            addr("192.168.0.10", 99)
+        );
         assert_eq!(Target::parse("[::1]:99").unwrap(), addr("::1", 99));
-        assert_eq!(Target::parse("fe80::1").unwrap(), addr("fe80::1", DEFAULT_PORT));
-        assert_eq!(Target::parse("pc.local").unwrap(), addr("pc.local", DEFAULT_PORT));
+        assert_eq!(
+            Target::parse("fe80::1").unwrap(),
+            addr("fe80::1", DEFAULT_PORT)
+        );
+        assert_eq!(
+            Target::parse("pc.local").unwrap(),
+            addr("pc.local", DEFAULT_PORT)
+        );
         assert!(Target::parse("").is_err());
         assert!(Target::parse("123").is_err());
         assert!(Target::parse("a b").is_err());

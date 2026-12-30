@@ -1,6 +1,10 @@
 package io.github.zmalux.anyrust;
 
 import android.app.NativeActivity;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -25,6 +29,7 @@ import android.view.inputmethod.InputMethodManager;
 /** Janela do app. O desenho e a lógica ficam no Rust. */
 public final class MainActivity extends NativeActivity {
     private static final int REQUEST_CAPTURE = 1;
+    private static final int ALERT = 2;
 
     private InputView input;
     private WifiManager.MulticastLock multicast;
@@ -69,6 +74,28 @@ public final class MainActivity extends NativeActivity {
             lowLatency.release();
         }
         super.onDestroy();
+    }
+
+    /** Avisa de um pedido de conexão quando o app não está na frente. */
+    public void alert(String name) {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (name == null || hasWindowFocus()) {
+            nm.cancel(ALERT);
+            return;
+        }
+        nm.createNotificationChannel(new NotificationChannel(
+                "pedidos", "Pedidos de conexão", NotificationManager.IMPORTANCE_HIGH));
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        nm.notify(ALERT, new Notification.Builder(this, "pedidos")
+                .setSmallIcon(android.R.drawable.ic_menu_share)
+                .setContentTitle(name + " quer ver este aparelho")
+                .setContentText("Toque para aceitar ou recusar.")
+                .setCategory(Notification.CATEGORY_CALL)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setTimeoutAfter(60_000)
+                .build());
     }
 
     /** Voltar guarda o app sem derrubar a sessão. */

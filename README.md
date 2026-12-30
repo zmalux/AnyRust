@@ -8,6 +8,9 @@
 </p>
 
 <p align="center">
+  <img src="docs/inicio.png" width="820" alt="Tela inicial, com o ID do aparelho, a barra de endereço e as sessões recentes com miniatura">
+</p>
+<p align="center">
   <img src="docs/sessao.png" width="820" alt="Um computador controlando outro pelo AnyRust, com o atraso da imagem na barra de cima">
 </p>
 
@@ -24,29 +27,42 @@ Feito para **Windows 10 e 11**, **Android 8 ou mais novo** e **Linux com X11**.
 
 | Sistema | O que já foi testado |
 |---|---|
-| Linux (X11) | Sessão completa entre duas telas: imagem, mouse, teclado com acentos |
-| Windows | Imagem, clique e teclado com acentos no Wine; falta testar em um Windows de verdade |
-| Android | Nos dois sentidos, no emulador com Android 11: imagem, toque, rolagem, teclado com acentos e botões; falta testar em um celular de verdade |
+| Linux (X11) | Sessão completa entre duas telas: imagem, mouse, teclado, pedido, senha, permissões |
+| Windows | A versão 0.1 em um PC real, controlada pelo app Android; a interface 0.2, só no Wine |
+| Android | Nos dois sentidos, no emulador com Android 11; falta testar em um celular de verdade |
 
 ## Como usar
 
 1. Abra o AnyRust nos dois aparelhos.
-2. No que vai controlar, digite o **ID** e a **senha** que aparecem no outro.
-3. Toque em **Conectar**.
+2. No que vai controlar, digite o **ID** do outro na barra de cima e aperte Enter.
+3. No outro, escolha o que liberar e toque em **Aceitar**.
+
+Para entrar em um aparelho sem ninguém por perto, crie uma senha nele em
+**Configurações**, **Segurança**. Quem se conecta digita a senha uma vez e pode
+marcar **Não pedir mais a senha**.
+
+Cada sessão abre em uma aba, e dá para manter várias ao mesmo tempo. Os aparelhos
+já acessados ficam na tela inicial, com uma miniatura da última imagem, e podem
+virar favoritos ou ganhar outro nome. Os que estão com o AnyRust aberto na mesma
+rede aparecem sozinhos em **Encontrados**.
 
 Na mesma rede, o ID basta: um aparelho acha o outro sozinho. Também dá para
 digitar o endereço IP. Para acessar pela internet, veja
 [Servidor](#servidor-para-acessar-de-fora).
 
-Para controlar um **celular**, ele precisa de duas autorizações, na tela inicial
-do app: compartilhar a tela e ativar o AnyRust em Acessibilidade. O Android não
+Para controlar um **celular**, ele precisa de duas autorizações: ativar o AnyRust em
+Acessibilidade, uma vez, e confirmar o compartilhamento da tela quando aceitar a
+conexão. O Android não
 deixa nenhum aplicativo pular essa etapa. Em alguns aparelhos, um APK instalado
 por fora da loja só pode ativar a Acessibilidade depois de abrir as informações
 do app, tocar nos três pontos e escolher **Permitir configurações restritas**.
 
 ### Gestos no celular controlando um PC
 
-<img src="docs/toque.png" width="820" alt="Interface de toque, com a barra de teclas embaixo da imagem">
+<img src="docs/toque.png" width="820" alt="Sessão no celular, com a imagem na tela toda e um botão flutuante">
+
+A imagem ocupa a tela toda. O botão flutuante abre o teclado, as teclas especiais
+e as opções, e pode ser arrastado para onde não atrapalhar.
 
 | Gesto | Trackpad | Toque direto |
 |---|---|---|
@@ -93,16 +109,20 @@ cargo run --release -p anyrust-core --example latency -- 10 2   # ida em ms, per
 - O ID é calculado do certificado do aparelho. Quando você conecta por ID, o app
   confere se quem respondeu é mesmo o dono dele.
 - O servidor vê IDs e endereços IP. Não vê a tela, a senha nem o que é digitado.
-- Depois de 5 senhas erradas há uma pausa de 30 segundos, e a senha temporária é
-  trocada.
-- Quem está sendo acessado sempre vê o aviso, com o botão **Encerrar**. Dá para
-  exigir aprovação a cada conexão.
+- Sem senha definida, só entra quem a pessoa aceitar na tela. Três recusas em um
+  minuto fazem os pedidos seguintes serem ignorados por um tempo.
+- Depois de 5 senhas erradas há uma pausa de 30 segundos.
+- Quem está sendo acessado sempre vê o aviso, com o botão **Encerrar**, e pode
+  tirar ou devolver o controle, o copiar e colar e o envio de arquivos no meio da
+  sessão. Quem confere essas permissões é o aparelho acessado.
+- A entrada automática vale para o certificado do aparelho, não para o ID. Trocar
+  a senha cancela todas.
 
-A senha fixa, se você criar uma, fica guardada no próprio aparelho, em um arquivo
+A senha, se você criar uma, fica guardada no próprio aparelho, em um arquivo
 da sua conta de usuário. Os detalhes estão em [docs/arquitetura.md](docs/arquitetura.md).
 
 > Use só em aparelhos seus ou com autorização do dono. Desconfie de quem ligar
-> pedindo seu ID e sua senha.
+> pedindo seu ID ou mandando aceitar uma conexão.
 
 ## Servidor, para acessar de fora
 
@@ -142,7 +162,7 @@ android          manifesto e a camada fina em Java que o Android exige
 
 ## O que ainda não tem
 
-- Som
+- Som, gravação da sessão e chat
 - Compartilhar a tela de Linux com Wayland, e versões para macOS e iPhone
 - Formato do cursor remoto (a seta não vira mãozinha nem barra de texto)
 - Codificação de vídeo pela placa de vídeo no computador; hoje é pelo processador

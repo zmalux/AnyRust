@@ -217,7 +217,10 @@ impl Gestures {
 
     fn spread(&self) -> f32 {
         let c = self.centroid();
-        self.fingers.values().map(|f| (f.pos - c).len()).sum::<f32>()
+        self.fingers
+            .values()
+            .map(|f| (f.pos - c).len())
+            .sum::<f32>()
             / self.fingers.len().max(1) as f32
             * 2.0
     }
@@ -467,7 +470,10 @@ mod tests {
     fn trackpad_tap_clicks_at_the_cursor_not_at_the_finger() {
         let mut t = T::new(Mode::Trackpad);
         assert!(t.down(1, 10.0, 10.0).is_empty());
-        assert_eq!(t.at(80).up(1, 12.0, 11.0), click(Button::Left, v2(0.5, 0.5)));
+        assert_eq!(
+            t.at(80).up(1, 12.0, 11.0),
+            click(Button::Left, v2(0.5, 0.5))
+        );
     }
 
     #[test]

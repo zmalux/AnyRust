@@ -80,8 +80,7 @@ struct Stored {
 impl Identity {
     pub fn generate() -> Result<Self> {
         let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
-        let cert =
-            rcgen::CertificateParams::new(vec!["anyrust".to_string()])?.self_signed(&key)?;
+        let cert = rcgen::CertificateParams::new(vec!["anyrust".to_string()])?.self_signed(&key)?;
         Ok(Self {
             cert: cert.der().clone(),
             key: key.serialize_der(),

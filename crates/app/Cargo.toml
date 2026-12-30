@@ -19,12 +19,14 @@ tokio.workspace = true
 tracing.workspace = true
 serde.workspace = true
 serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+# As fontes de ícones não vêm no recurso `default_fonts`.
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard", "links"] }
 tracing-subscriber.workspace = true
 arboard = { version = "3", default-features = false }
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2"

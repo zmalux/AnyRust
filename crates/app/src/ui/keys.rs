@@ -159,8 +159,8 @@ impl Keys {
                 ..
             } => {
                 self.now = *modifiers;
-                let shortcut =
-                    (modifiers.ctrl || modifiers.command) != modifiers.alt || !self.sticky.is_empty();
+                let shortcut = (modifiers.ctrl || modifiers.command) != modifiers.alt
+                    || !self.sticky.is_empty();
                 let k = named(*key).or_else(|| printable(*key).filter(|_| shortcut));
                 let Some(key) = k else {
                     return out;
@@ -223,9 +223,15 @@ mod tests {
     #[test]
     fn plain_typing_goes_as_text_only() {
         let mut s = Keys::default();
-        assert!(s.event(&key(egui::Key::A, true, Modifiers::SHIFT)).is_empty());
+        assert!(
+            s.event(&key(egui::Key::A, true, Modifiers::SHIFT))
+                .is_empty()
+        );
         assert_eq!(s.event(&Event::Text("Ã".into())), [Input::Text("Ã".into())]);
-        assert!(s.event(&key(egui::Key::A, false, Modifiers::SHIFT)).is_empty());
+        assert!(
+            s.event(&key(egui::Key::A, false, Modifiers::SHIFT))
+                .is_empty()
+        );
     }
 
     #[test]

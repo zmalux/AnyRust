@@ -51,7 +51,11 @@ impl Pake {
 impl SessionKey {
     fn mac(&self, who: Role, binding: &[u8]) -> Hmac<Sha256> {
         let mut m = Hmac::<Sha256>::new_from_slice(&self.0).expect("HMAC aceita qualquer chave");
-        m.update(if who == Role::Viewer { b"viewer:" } else { b"host--:" });
+        m.update(if who == Role::Viewer {
+            b"viewer:"
+        } else {
+            b"host--:"
+        });
         m.update(binding);
         m
     }

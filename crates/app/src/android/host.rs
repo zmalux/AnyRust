@@ -65,6 +65,7 @@ impl HostPlatform for Phone {
             platform: Platform::Android,
             displays,
             can_control: control().is_some(),
+            perms: Perms::default(),
         }
     }
 
@@ -142,7 +143,12 @@ impl HardwareVideo {
         // Alguns codificadores só aceitam medidas múltiplas de 16.
         let coarse = ((w / 16).max(1) * 16, (h / 16).max(1) * 16);
         let mut last = anyhow!("este celular não tem codificador H.264");
-        for (size, constant) in [((w, h), true), ((w, h), false), (coarse, true), (coarse, false)] {
+        for (size, constant) in [
+            ((w, h), true),
+            ((w, h), false),
+            (coarse, true),
+            (coarse, false),
+        ] {
             match Self::open(&service, screen, size, bitrate, constant) {
                 Ok(v) => return Ok(v),
                 Err(e) => last = e,
@@ -158,8 +164,7 @@ impl HardwareVideo {
         bitrate: u32,
         constant: bool,
     ) -> Result<Self> {
-        let codec =
-            MediaCodec::from_encoder_type("video/avc").context("sem codificador H.264")?;
+        let codec = MediaCodec::from_encoder_type("video/avc").context("sem codificador H.264")?;
         codec.configure(
             &format(w, h, bitrate, constant),
             None,

@@ -13,10 +13,45 @@ use anyhow::Result;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::{net::UdpSocket, time::Instant};
 
-use crate::{DeviceId, protocol::DISCOVERY_PORT};
+use crate::{
+    DeviceId,
+    protocol::{DISCOVERY_PORT, Platform},
+};
 
 const QUERY: &[u8; 5] = b"ANYQ1";
 const REPLY: &[u8; 5] = b"ANYP1";
+const SCAN: &[u8; 5] = b"ANYQ2";
+const HERE: &[u8; 5] = b"ANYP2";
+const MAX_NAME: usize = 48;
+
+/// Aparelho visto na rede local. O nome é o que ele diz de si mesmo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub id: DeviceId,
+    pub name: String,
+    pub platform: Platform,
+}
+
+fn here(id: DeviceId, (platform, name): (Platform, String)) -> Vec<u8> {
+    let name: String = name.chars().take(MAX_NAME).collect();
+    let body = postcard::to_stdvec(&(id.0, platform, name)).expect("sempre serializa");
+    [HERE.as_slice(), &body].concat()
+}
+
+fn parse_here(b: &[u8]) -> Option<Found> {
+    let (id, platform, name): (u64, Platform, String) =
+        postcard::from_bytes(b.strip_prefix(HERE)?).ok()?;
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME)
+        .collect();
+    Some(Found {
+        id: DeviceId(id),
+        name,
+        platform,
+    })
+}
 
 fn query(id: DeviceId) -> Vec<u8> {
     [QUERY.as_slice(), &id.0.to_be_bytes()].concat()
@@ -41,7 +76,14 @@ fn parse_reply(b: &[u8]) -> Option<(DeviceId, u16)> {
 }
 
 /// Responde a quem procurar por `id` na rede local.
-pub async fn respond(id: DeviceId, quic_port: u16) -> Result<()> {
+///
+/// `hello` diz nome e sistema para quem estiver listando a rede, ou `None` para
+/// ficar de fora da lista.
+pub async fn respond(
+    id: DeviceId,
+    quic_port: u16,
+    hello: impl Fn() -> Option<(Platform, String)>,
+) -> Result<()> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_reuse_address(true)?;
     s.set_nonblocking(true)?;
@@ -56,12 +98,16 @@ pub async fn respond(id: DeviceId, quic_port: u16) -> Result<()> {
         };
         if parse_query(&buf[..n]) == Some(id) {
             let _ = s.send_to(&reply(id, quic_port), from).await;
+        } else if buf[..n] == *SCAN
+            && let Some(h) = hello()
+        {
+            let _ = s.send_to(&here(id, h), from).await;
         }
     }
 }
 
-/// Procura `id` na rede local e devolve o primeiro endereço que responder.
-pub async fn find(id: DeviceId, wait: Duration) -> Option<SocketAddr> {
+/// Socket pronto para perguntar a todos, e para onde mandar.
+async fn broadcaster() -> Option<(UdpSocket, HashSet<Ipv4Addr>)> {
     let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok()?;
     s.set_broadcast(true).ok()?;
     let mut targets: HashSet<Ipv4Addr> = [Ipv4Addr::BROADCAST, Ipv4Addr::LOCALHOST].into();
@@ -72,6 +118,39 @@ pub async fn find(id: DeviceId, wait: Duration) -> Option<SocketAddr> {
             targets.insert(b);
         }
     }
+    Some((s, targets))
+}
+
+/// Lista os aparelhos da rede local, menos `me`.
+pub async fn scan(me: DeviceId, wait: Duration) -> Vec<Found> {
+    let Some((s, targets)) = broadcaster().await else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + wait;
+    let mut found: Vec<Found> = Vec::new();
+    let mut buf = [0u8; 256];
+    while Instant::now() < deadline && found.len() < 64 {
+        for t in &targets {
+            let _ = s.send_to(SCAN, (*t, DISCOVERY_PORT)).await;
+        }
+        let round = (Instant::now() + Duration::from_millis(400)).min(deadline);
+        while let Ok(r) = tokio::time::timeout_at(round, s.recv_from(&mut buf)).await {
+            let Ok((n, _)) = r else { continue };
+            if let Some(f) = parse_here(&buf[..n])
+                && f.id != me
+                && !found.iter().any(|x| x.id == f.id)
+            {
+                found.push(f);
+            }
+        }
+    }
+    found.sort_by_key(|f| f.name.to_lowercase());
+    found
+}
+
+/// Procura `id` na rede local e devolve o primeiro endereço que responder.
+pub async fn find(id: DeviceId, wait: Duration) -> Option<SocketAddr> {
+    let (s, targets) = broadcaster().await?;
     let deadline = Instant::now() + wait;
     let mut buf = [0u8; 64];
     while Instant::now() < deadline {
@@ -84,10 +163,13 @@ pub async fn find(id: DeviceId, wait: Duration) -> Option<SocketAddr> {
             if let Some((got, port)) = parse_reply(&buf[..n])
                 && got == id
             {
-                return Some(SocketAddr::new(IpAddr::V4(match from.ip() {
-                    IpAddr::V4(ip) => ip,
-                    IpAddr::V6(_) => continue,
-                }), port));
+                return Some(SocketAddr::new(
+                    IpAddr::V4(match from.ip() {
+                        IpAddr::V4(ip) => ip,
+                        IpAddr::V6(_) => continue,
+                    }),
+                    port,
+                ));
             }
         }
     }
@@ -105,5 +187,11 @@ mod tests {
         assert_eq!(parse_reply(&reply(id, 21700)), Some((id, 21700)));
         assert_eq!(parse_query(b"ANYQ1abc"), None);
         assert_eq!(parse_reply(&query(id)), None);
+        let f = parse_here(&here(id, (Platform::Android, "Celular\n da Ana".into()))).unwrap();
+        assert_eq!(
+            (f.id, f.platform, f.name.as_str()),
+            (id, Platform::Android, "Celular da Ana")
+        );
+        assert_eq!(parse_here(b"ANYP2"), None);
     }
 }

@@ -30,10 +30,15 @@ pub enum ToServer {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum FromServer {
-    Registered { id: DeviceId, observed: SocketAddr },
+    Registered {
+        id: DeviceId,
+        observed: SocketAddr,
+    },
     /// Resposta a `Connect`.
     Peer(Box<PeerInfo>),
-    NotFound { target: DeviceId },
+    NotFound {
+        target: DeviceId,
+    },
     SlowDown,
     /// Alguém quer falar com este aparelho.
     Incoming(Box<PeerInfo>),

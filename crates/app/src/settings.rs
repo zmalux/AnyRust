@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use anyrust_core::{identity::write_private, protocol::Quality};
+use anyrust_core::{
+    identity::write_private,
+    protocol::{Perms, Platform, Quality},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
@@ -10,20 +13,55 @@ use serde::{Deserialize, Serialize};
 pub struct Settings {
     pub name: String,
     pub server: String,
-    /// Vazia: usa uma senha nova a cada vez que o app abre.
+    /// Para entrar sem ninguém por perto. Vazia: só entra quem for aceito.
     pub fixed_password: String,
     pub sharing: bool,
+    /// Pergunta mesmo a quem sabe a senha.
     pub ask_approval: bool,
+    /// Aceita pedidos sem senha, respondidos na tela.
+    pub interactive: bool,
+    pub discoverable: bool,
+    pub perms: Perms,
+    pub trusted: Vec<Trusted>,
+    /// Guarda uma miniatura da última imagem de cada aparelho.
+    pub thumbnails: bool,
+    pub list_view: bool,
     pub quality: Quality,
     /// Celular controlando PC: `true` para tocar direto no alvo.
     pub direct_touch: bool,
     pub recents: Vec<Recent>,
 }
 
+/// Quem entra sem senha, porque já a informou uma vez.
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub struct Trusted {
+    pub fingerprint: String,
+    pub name: String,
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Recent {
     pub target: String,
     pub name: String,
+    #[serde(default)]
+    pub platform: Option<Platform>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub favorite: bool,
+    /// Nome dado por quem usa este aparelho.
+    #[serde(default)]
+    pub alias: String,
+}
+
+impl Recent {
+    pub fn title(&self) -> &str {
+        if self.alias.is_empty() {
+            &self.name
+        } else {
+            &self.alias
+        }
+    }
 }
 
 impl Default for Settings {
@@ -34,6 +72,12 @@ impl Default for Settings {
             fixed_password: String::new(),
             sharing: true,
             ask_approval: false,
+            interactive: true,
+            discoverable: true,
+            perms: Perms::default(),
+            trusted: Vec::new(),
+            thumbnails: true,
+            list_view: false,
             quality: Quality::Balanced,
             direct_touch: false,
             recents: Vec::new(),
@@ -63,18 +107,49 @@ impl Settings {
         }
     }
 
-    /// Coloca no topo da lista, sem repetir.
-    pub fn remember(&mut self, target: &str, name: &str) {
-        self.recents.retain(|r| r.target != target);
-        self.recents.insert(
-            0,
-            Recent {
-                target: target.into(),
-                name: name.into(),
-            },
-        );
-        self.recents.truncate(8);
+    pub fn recent(&self, target: &str) -> Option<&Recent> {
+        let t = key_of(target);
+        self.recents.iter().find(|r| key_of(&r.target) == t)
     }
+
+    /// Coloca no topo da lista, sem repetir nem perder favorito e apelido.
+    pub fn remember(
+        &mut self,
+        target: &str,
+        name: &str,
+        platform: Platform,
+        print: Option<String>,
+    ) {
+        let t = key_of(target);
+        let old = self.recents.iter().position(|r| key_of(&r.target) == t);
+        let mut r = old.map(|i| self.recents.remove(i)).unwrap_or(Recent {
+            target: target.into(),
+            name: String::new(),
+            platform: None,
+            fingerprint: None,
+            favorite: false,
+            alias: String::new(),
+        });
+        r.name = name.into();
+        r.platform = Some(platform);
+        r.fingerprint = print;
+        self.recents.insert(0, r);
+        // Favoritos não expiram.
+        let mut left = 24;
+        self.recents.retain(|r| {
+            left -= i32::from(!r.favorite);
+            r.favorite || left >= 0
+        });
+    }
+}
+
+/// `123 456 7890` e `1234567890` são o mesmo aparelho.
+pub fn key_of(target: &str) -> String {
+    target
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect::<String>()
+        .to_lowercase()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -90,4 +165,34 @@ pub fn data_dir() -> PathBuf {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     };
     base.unwrap_or_else(|| PathBuf::from(".")).join("AnyRust")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recents_do_not_repeat_and_favorites_stay() {
+        let mut s = Settings::default();
+        s.remember("123 456 7890", "Sala", Platform::Windows, None);
+        s.recents[0].favorite = true;
+        s.recents[0].alias = "PC da sala".into();
+        for i in 0..40 {
+            s.remember(&format!("10.0.0.{i}"), "x", Platform::Linux, None);
+        }
+        assert_eq!(s.recents.len(), 25);
+        s.remember("1234567890", "Sala 2", Platform::Windows, Some("ab".into()));
+        assert_eq!(s.recents.len(), 25);
+        assert_eq!(s.recents[0].title(), "PC da sala");
+        assert!(s.recents[0].favorite);
+    }
+
+    #[test]
+    fn reads_preferences_from_older_versions() {
+        let old = r#"{"name":"PC","fixed_password":"12345678","ask_approval":true,
+            "recents":[{"target":"1","name":"a"}]}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert!(s.interactive && s.ask_approval);
+        assert_eq!(s.recents[0].title(), "a");
+    }
 }

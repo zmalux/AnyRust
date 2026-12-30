@@ -194,12 +194,26 @@ pub fn endpoint(socket: UdpSocket, server: Option<ServerConfig>) -> Result<Endpo
 }
 
 pub fn peer_id(conn: &quinn::Connection) -> Result<DeviceId> {
+    Ok(DeviceId::from_cert(&peer_cert(conn)?))
+}
+
+/// Impressão digital completa do certificado. O ID tem só 10 dígitos e dá para
+/// forjar com muito cálculo; isto não. É o que vale para lembrar de alguém.
+pub fn peer_fingerprint(conn: &quinn::Connection) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(peer_cert(conn)?.as_ref());
+    Ok(d.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn peer_cert(conn: &quinn::Connection) -> Result<CertificateDer<'static>> {
     let certs = conn
         .peer_identity()
         .and_then(|i| i.downcast::<Vec<CertificateDer<'static>>>().ok())
         .ok_or_else(|| anyhow!("o outro lado não apresentou certificado"))?;
-    let cert = certs.first().ok_or_else(|| anyhow!("certificado vazio"))?;
-    Ok(DeviceId::from_cert(cert))
+    certs
+        .first()
+        .cloned()
+        .ok_or_else(|| anyhow!("certificado vazio"))
 }
 
 /// Valor único desta conexão TLS, usado para amarrar a senha a ela.

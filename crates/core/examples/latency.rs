@@ -28,13 +28,13 @@ struct Screen {
 }
 
 impl ScreenGrabber for Screen {
-    fn grab(
-        &mut self,
-        _: Duration,
-        sink: &mut dyn FnMut(Bgra<'_>) -> Result<()>,
-    ) -> Result<bool> {
+    fn grab(&mut self, _: Duration, sink: &mut dyn FnMut(Bgra<'_>) -> Result<()>) -> Result<bool> {
         let (width, height) = (self.pattern.width, self.pattern.height);
-        let v = if self.lit.load(Ordering::Acquire) { 235 } else { 20 };
+        let v = if self.lit.load(Ordering::Acquire) {
+            235
+        } else {
+            20
+        };
         let mut data = self.pattern.draw().to_vec();
         // O canto superior esquerdo acende com o clique.
         for row in data.chunks_exact_mut(width * 4).take(64) {
@@ -73,6 +73,7 @@ impl HostPlatform for Pc {
             platform: Platform::current(),
             displays: vec![],
             can_control: true,
+            perms: Perms::default(),
         }
     }
     fn open_video(&self, _: u8, q: Quality, bitrate: u32) -> Result<Box<dyn VideoSource>> {
@@ -136,6 +137,10 @@ fn node(p: Pc) -> Result<Arc<Node>> {
             port: 0,
             sharing: true,
             ask_approval: false,
+            interactive: true,
+            discoverable: true,
+            perms: Perms::default(),
+            trusted: Vec::new(),
             force_relay: false,
         },
         Arc::new(p),
@@ -145,7 +150,10 @@ fn node(p: Pc) -> Result<Arc<Node>> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let a: Vec<f64> = std::env::args().skip(1).filter_map(|s| s.parse().ok()).collect();
+    let a: Vec<f64> = std::env::args()
+        .skip(1)
+        .filter_map(|s| s.parse().ok())
+        .collect();
     let arg = |i: usize, d: f64| a.get(i).copied().unwrap_or(d);
     let (delay, loss) = (arg(0, 0.0), arg(1, 0.0));
     let size = (arg(2, 1920.0) as usize, arg(3, 1080.0) as usize);
@@ -156,7 +164,12 @@ async fn main() -> Result<()> {
     let (host, me) = (node(pc())?, node(pc())?);
     let to = SocketAddr::from(([127, 0, 0, 1], host.port()));
     let via = slow_network(to, Duration::from_secs_f64(delay / 1e3), loss / 100.0)?;
-    let v = me.connect(&via.to_string(), "senha", Quality::Balanced, || {})?;
+    let v = me.connect(
+        &via.to_string(),
+        anyrust_core::viewer::Entry::password("senha"),
+        Quality::Balanced,
+        || {},
+    )?;
     let start = Instant::now();
     while v.stats().frames < 60 {
         anyhow::ensure!(start.elapsed() < Duration::from_secs(20), "{:?}", v.phase());
@@ -184,7 +197,14 @@ async fn main() -> Result<()> {
     let s = v.stats();
     println!(
         "{}x{} ping {:.0} ms, perda {loss}%: clique até a imagem p50 {:.0} ms, p95 {:.0} ms, máx {:.0} ms ({:.0} quadros/s, {:.1} Mb/s)",
-        size.0, size.1, delay * 2.0, ms[50], ms[95], ms[99], s.fps, f64::from(s.kbps) / 1e3
+        size.0,
+        size.1,
+        delay * 2.0,
+        ms[50],
+        ms[95],
+        ms[99],
+        s.fps,
+        f64::from(s.kbps) / 1e3
     );
     Ok(())
 }

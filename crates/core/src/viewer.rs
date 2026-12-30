@@ -26,11 +26,49 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
     Connecting,
-    WaitingApproval,
+    /// A pessoa do outro lado está decidindo. `password` diz se dá para entrar
+    /// com senha em vez de esperar.
+    WaitingApproval {
+        password: bool,
+    },
+    /// Só falta a senha. `wrong` quando a última estava errada.
+    Password {
+        wrong: bool,
+    },
     Active,
     Reconnecting,
     Ended(String),
 }
+
+/// Como entrar no outro aparelho.
+#[derive(Clone, Debug, Default)]
+pub struct Entry {
+    /// `None` pede para a pessoa do outro lado aceitar.
+    pub password: Option<String>,
+    /// Pede para o outro lado não exigir mais a senha deste aparelho.
+    pub remember: bool,
+    /// Impressão digital vista da última vez. Se mudar, não conecta.
+    pub known: Option<String>,
+}
+
+impl Entry {
+    pub fn password(p: &str) -> Self {
+        Self {
+            password: Some(p.into()),
+            ..Self::default()
+        }
+    }
+}
+
+/// Sinal interno: a senha chegou enquanto se esperava a resposta.
+#[derive(Debug)]
+pub(crate) struct UsePassword;
+impl std::fmt::Display for UsePassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tentando com a senha")
+    }
+}
+impl std::error::Error for UsePassword {}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats {
@@ -73,12 +111,17 @@ pub(crate) struct Inner {
     quality: Mutex<Quality>,
     display: Mutex<u8>,
     stop: Notify,
+    entry: Mutex<Entry>,
+    /// Código para voltar à sessão se a rede cair.
+    resume: Mutex<Option<String>>,
+    fingerprint: Mutex<Option<String>>,
+    given: Notify,
     stopped: std::sync::atomic::AtomicBool,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Viewer {
-    pub(crate) fn new(quality: Quality, wake: Box<dyn Fn() + Send + Sync>) -> Self {
+    pub(crate) fn new(quality: Quality, entry: Entry, wake: Box<dyn Fn() + Send + Sync>) -> Self {
         Self(Arc::new(Inner {
             state: Mutex::new(State {
                 phase: Phase::Connecting,
@@ -94,6 +137,10 @@ impl Viewer {
             quality: Mutex::new(quality),
             display: Mutex::new(0),
             stop: Notify::new(),
+            entry: Mutex::new(entry),
+            resume: Mutex::new(None),
+            fingerprint: Mutex::new(None),
+            given: Notify::new(),
             stopped: false.into(),
             wake,
         }))
@@ -105,6 +152,25 @@ impl Viewer {
 
     pub fn info(&self) -> Option<HostInfo> {
         self.0.state.lock().unwrap().info.clone()
+    }
+
+    /// Impressão digital do outro aparelho, depois de conectado.
+    pub fn fingerprint(&self) -> Option<String> {
+        self.0.fingerprint.lock().unwrap().clone()
+    }
+
+    /// Entra com senha, durante a espera ou depois de um erro.
+    pub fn use_password(&self, password: &str, remember: bool) {
+        {
+            let mut e = self.0.entry.lock().unwrap();
+            e.password = Some(password.into());
+            e.remember = remember;
+        }
+        self.0.given.notify_one();
+    }
+
+    pub(crate) async fn password_given(&self) {
+        self.0.given.notified().await;
     }
 
     pub fn stats(&self) -> Stats {
@@ -194,6 +260,14 @@ impl Viewer {
         self.set_phase(Phase::Ended("Sessão encerrada.".into()));
     }
 
+    /// Simula uma queda de rede.
+    #[doc(hidden)]
+    pub fn cut(&self) {
+        if let Some(c) = self.0.conn.lock().unwrap().as_ref() {
+            c.close(99u32.into(), b"");
+        }
+    }
+
     pub(crate) fn is_stopped(&self) -> bool {
         self.0.stopped.load(Ordering::Acquire)
     }
@@ -228,46 +302,94 @@ impl Viewer {
         conn: Connection,
         relayed: bool,
         name: &str,
-        password: &str,
+        by_id: bool,
     ) -> Result<()> {
+        let fingerprint = net::peer_fingerprint(&conn)?;
+        let entry = self.0.entry.lock().unwrap().clone();
+        // Um IP pode passar a outro aparelho; um ID, não.
+        if by_id && entry.known.as_ref().is_some_and(|k| *k != fingerprint) {
+            conn.close(crate::host::CLOSE_DENIED.into(), b"");
+            bail!(
+                "A identidade desse aparelho mudou desde a última vez. Se ele foi reinstalado, remova-o da lista e conecte de novo."
+            );
+        }
         let (mut tx, mut rx) = conn.open_bi().await?;
-        let (pake, msg) = Pake::start(Role::Viewer, password);
+        let resume = self.0.resume.lock().unwrap().take();
+        let secret = resume.as_ref().or(entry.password.as_ref());
+        let (pake, auth) = match secret {
+            None => (None, Auth::Ask),
+            Some(s) => {
+                let (p, msg) = Pake::start(Role::Viewer, s);
+                let auth = if resume.is_some() {
+                    Auth::Resume { pake: msg }
+                } else {
+                    Auth::Password {
+                        pake: msg,
+                        remember: entry.remember,
+                    }
+                };
+                (Some(p), auth)
+            }
+        };
         wire::send(
             &mut tx,
             &Hello {
                 version: VERSION,
                 name: name.into(),
                 platform: Platform::current(),
-                pake: msg,
+                auth,
             },
         )
         .await?;
-        let their = match wire::recv(&mut rx, wire::MAX_PREAUTH).await? {
-            HelloReply::Challenge { pake } => pake,
-            HelloReply::Denied(d) => return Err(d.into()),
-        };
-        let (_, key) = pake.finish(&their)?;
         let binding = net::channel_binding(&conn)?;
-        wire::send(
-            &mut tx,
-            &Proof {
-                mac: key.proof(Role::Viewer, &binding),
-            },
-        )
-        .await?;
-        let info = loop {
-            match wire::recv(&mut rx, wire::MAX_CONTROL).await? {
-                AuthReply::WaitingApproval => self.set_phase(Phase::WaitingApproval),
+        let mut key = None;
+        match (wire::recv(&mut rx, wire::MAX_PREAUTH).await?, pake) {
+            (HelloReply::Denied(d), _) => return Err(d.into()),
+            (HelloReply::Challenge { pake: theirs }, Some(p)) => {
+                let k = p.finish(&theirs)?.1;
+                let mac = k.proof(Role::Viewer, &binding);
+                wire::send(&mut tx, &Proof { mac }).await?;
+                key = Some(k);
+            }
+            (HelloReply::Asking { password }, None) => {
+                self.set_phase(Phase::WaitingApproval { password });
+            }
+            (HelloReply::Known, None) => {}
+            _ => bail!("resposta inesperada do outro lado"),
+        }
+        // Um aviso antigo não pode interromper esta espera.
+        let _ = tokio::time::timeout(Duration::ZERO, self.password_given()).await;
+        let (info, resume) = loop {
+            let reply = tokio::select! {
+                r = wire::recv(&mut rx, wire::MAX_CONTROL) => r?,
+                () = self.password_given(), if key.is_none() => {
+                    conn.close(crate::host::CLOSE_BYE.into(), b"");
+                    return Err(UsePassword.into());
+                }
+                () = self.stopped() => {
+                    conn.close(crate::host::CLOSE_BYE.into(), b"");
+                    bail!("Sessão encerrada.");
+                }
+            };
+            match reply {
+                AuthReply::WaitingApproval => {
+                    self.set_phase(Phase::WaitingApproval { password: false });
+                }
                 AuthReply::Denied(d) => return Err(d.into()),
-                AuthReply::Accepted { mac, info } => {
-                    if !key.verify(Role::Host, &binding, &mac) {
+                AuthReply::Accepted { mac, info, resume } => {
+                    if key
+                        .as_ref()
+                        .is_some_and(|k| !k.verify(Role::Host, &binding, &mac))
+                    {
                         // Quem respondeu não sabe a senha: não é o aparelho certo.
                         return Err(Denied::WrongPassword.into());
                     }
-                    break info;
+                    break (info, resume);
                 }
             }
         };
+        *self.0.resume.lock().unwrap() = Some(resume);
+        *self.0.fingerprint.lock().unwrap() = Some(fingerprint);
 
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         *self.0.cmds.lock().unwrap() = cmd_tx;
@@ -290,10 +412,12 @@ impl Viewer {
         let acked = Arc::new(AtomicU64::new(u64::MAX));
         let (frame_tx, frame_rx) = std_mpsc::channel();
         let (key_tx, mut key_rx) = mpsc::unbounded_channel::<()>();
-        std::thread::Builder::new().name("anyrust-decode".into()).spawn({
-            let (me, conn, acked) = (self.clone(), conn.clone(), acked.clone());
-            move || decode_loop(&me, &conn, &acked, &frame_rx, &key_tx)
-        })?;
+        std::thread::Builder::new()
+            .name("anyrust-decode".into())
+            .spawn({
+                let (me, conn, acked) = (self.clone(), conn.clone(), acked.clone());
+                move || decode_loop(&me, &conn, &acked, &frame_rx, &key_tx)
+            })?;
 
         let streams = async {
             loop {

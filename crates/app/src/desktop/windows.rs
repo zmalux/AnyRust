@@ -45,7 +45,12 @@ pub fn displays() -> Vec<Rect> {
     let mut v: Vec<Rect> = Vec::new();
     // SAFETY: o callback só usa o ponteiro durante esta chamada.
     unsafe {
-        EnumDisplayMonitors(null_mut(), std::ptr::null(), Some(add), (&raw mut v) as LPARAM);
+        EnumDisplayMonitors(
+            null_mut(),
+            std::ptr::null(),
+            Some(add),
+            (&raw mut v) as LPARAM,
+        );
     }
     // O monitor principal começa sempre em (0, 0).
     v.sort_by_key(|r| (r.x, r.y) != (0, 0));
@@ -191,8 +196,14 @@ impl Gdi {
                 ..std::mem::zeroed()
             };
             let mut bits = null_mut();
-            let bitmap =
-                CreateDIBSection(mem, &raw const info, DIB_RGB_COLORS, &raw mut bits, null_mut(), 0);
+            let bitmap = CreateDIBSection(
+                mem,
+                &raw const info,
+                DIB_RGB_COLORS,
+                &raw mut bits,
+                null_mut(),
+                0,
+            );
             if mem.is_null() || bitmap.is_null() || bits.is_null() {
                 DeleteDC(mem);
                 ReleaseDC(null_mut(), screen);
@@ -398,8 +409,9 @@ impl Inject for Injector {
             )
         };
         // O meio pixel evita cair no vizinho por arredondamento.
-        let axis =
-            |v: i32, o: i32, len: i32| (((i64::from(v - o) * 2 + 1) * 32768) / i64::from(len.max(1))) as i32;
+        let axis = |v: i32, o: i32, len: i32| {
+            (((i64::from(v - o) * 2 + 1) * 32768) / i64::from(len.max(1))) as i32
+        };
         send(&[mouse(
             MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             axis(x, vx, vw),

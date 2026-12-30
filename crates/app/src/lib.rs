@@ -23,7 +23,9 @@ pub fn run() -> anyhow::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("AnyRust")
             .with_app_id("anyrust")
-            .with_inner_size([980.0, 640.0])
+            // A barra de título é nossa, com as abas.
+            .with_decorations(false)
+            .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([360.0, 420.0])
             .with_icon(eframe::egui::IconData {
                 width: icon.width(),

@@ -34,6 +34,7 @@ impl HostPlatform for Desktop {
                 })
                 .collect(),
             can_control: true,
+            perms: Perms::default(),
         }
     }
 
@@ -70,7 +71,11 @@ impl HostPlatform for Desktop {
 }
 
 pub fn device_name() -> String {
-    let env = std::env::var(if cfg!(windows) { "COMPUTERNAME" } else { "HOSTNAME" });
+    let env = std::env::var(if cfg!(windows) {
+        "COMPUTERNAME"
+    } else {
+        "HOSTNAME"
+    });
     env.ok()
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
         .map(|s| s.trim().to_string())

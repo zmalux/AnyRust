@@ -17,7 +17,7 @@ use tracing::{debug, warn};
 
 use crate::{
     DeviceId, HostPlatform,
-    auth::{Pake, Role},
+    auth::{Pake, Role, SessionKey},
     flow::Flow,
     net,
     node::{NodeEvent, Shared},
@@ -41,78 +41,239 @@ pub(crate) async fn handle(shared: Arc<Shared>, conn: Connection) -> Result<()> 
     let hello: Hello =
         tokio::time::timeout(HANDSHAKE_TIMEOUT, wire::recv(&mut rx, wire::MAX_PREAUTH)).await??;
 
+    let fingerprint = net::peer_fingerprint(&conn)?;
+    let name = clean_name(&hello.name);
     let early = if hello.version != VERSION {
         Some(Denied::Version { host: VERSION })
-    } else if !shared.sharing() || !shared.platform.ready() {
+    } else if !shared.sharing() {
         Some(Denied::NotSharing)
     } else {
-        shared
-            .throttle
-            .lock()
-            .unwrap()
-            .begin(Instant::now())
-            .err()
-            .map(|left| Denied::TooManyAttempts {
-                wait_secs: left.as_secs() as u32 + 1,
-            })
+        None
     };
     if let Some(d) = early {
         wire::send(&mut tx, &HelloReply::Denied(d)).await?;
         return refuse(&conn, tx).await;
     }
 
-    let (pake, msg) = Pake::start(Role::Host, &shared.password());
-    wire::send(&mut tx, &HelloReply::Challenge { pake: msg }).await?;
-    let proof: Proof =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, wire::recv(&mut rx, wire::MAX_PREAUTH)).await??;
+    // `key` só existe quando houve senha; é ela que prova ao outro lado que
+    // este é o aparelho certo.
     let binding = net::channel_binding(&conn)?;
-    let key = pake
-        .finish(&hello.pake)
-        .ok()
-        .map(|k| k.1)
-        .filter(|k| k.verify(Role::Viewer, &binding, &proof.mac));
-    let Some(key) = key else {
-        shared.emit(NodeEvent::WrongPassword { peer });
-        wire::send(&mut tx, &AuthReply::Denied(Denied::WrongPassword)).await?;
-        return refuse(&conn, tx).await;
-    };
-    shared.throttle.lock().unwrap().success();
+    let mut key = None;
+    let mut ask = false;
+    let mut perms = shared.default_perms();
+    match hello.auth {
+        Auth::Ask if shared.is_trusted(&fingerprint) => {
+            wire::send(&mut tx, &HelloReply::Known).await?;
+        }
+        Auth::Ask => {
+            let deny = if !shared.interactive() {
+                Some(Denied::NeedsPassword)
+            } else if shared.in_session_with_other(peer) {
+                Some(Denied::Busy)
+            } else {
+                shared.asks.lock().unwrap().begin(Instant::now()).err()
+            };
+            if let Some(d) = deny {
+                wire::send(&mut tx, &HelloReply::Denied(d)).await?;
+                return refuse(&conn, tx).await;
+            }
+            // Daqui em diante, qualquer saída libera a vez de perguntar.
+            wire::send(
+                &mut tx,
+                &HelloReply::Asking {
+                    password: !shared.password().is_empty(),
+                },
+            )
+            .await
+            .inspect_err(|_| shared.asks.lock().unwrap().release())?;
+            ask = true;
+        }
+        Auth::Password { pake, remember } => {
+            let secret = shared.password();
+            let begun = shared.throttle.lock().unwrap().begin(Instant::now());
+            let deny = match begun {
+                Err(left) => Some(Denied::TooManyAttempts {
+                    wait_secs: left.as_secs() as u32 + 1,
+                }),
+                Ok(()) if secret.is_empty() => Some(Denied::WrongPassword),
+                Ok(()) => None,
+            };
+            if let Some(d) = deny {
+                wire::send(&mut tx, &HelloReply::Denied(d)).await?;
+                return refuse(&conn, tx).await;
+            }
+            key = check(&mut tx, &mut rx, &secret, &pake, &binding).await?;
+            if key.is_none() {
+                shared.emit(NodeEvent::WrongPassword { peer });
+                wire::send(&mut tx, &AuthReply::Denied(Denied::WrongPassword)).await?;
+                return refuse(&conn, tx).await;
+            }
+            shared.throttle.lock().unwrap().success();
+            if remember {
+                shared.trust(&fingerprint);
+                shared.emit(NodeEvent::Trusted {
+                    fingerprint: fingerprint.clone(),
+                    name: name.clone(),
+                });
+            }
+            ask = shared.ask_approval();
+        }
+        Auth::Resume { pake } => {
+            let old = shared.resumable(&fingerprint);
+            if let Some((secret, p)) = &old {
+                key = check(&mut tx, &mut rx, secret, &pake, &binding).await?;
+                perms = *p;
+            }
+            if key.is_none() {
+                let d = Denied::Expired;
+                if old.is_none() {
+                    wire::send(&mut tx, &HelloReply::Denied(d)).await?;
+                } else {
+                    wire::send(&mut tx, &AuthReply::Denied(d)).await?;
+                }
+                return refuse(&conn, tx).await;
+            }
+        }
+    }
 
-    let name = clean_name(&hello.name);
-    if shared.ask_approval() {
-        wire::send(&mut tx, &AuthReply::WaitingApproval).await?;
+    if ask {
+        // Quem usou a senha não passou pela fila de pedidos.
+        let queued = key.is_none();
+        if !queued {
+            wire::send(&mut tx, &AuthReply::WaitingApproval).await?;
+        }
         let (reply, answer) = tokio::sync::oneshot::channel();
         shared.emit(NodeEvent::ApprovalNeeded {
             peer,
             name: name.clone(),
+            knows_password: !queued,
             reply,
         });
-        let ok = tokio::select! {
-            r = tokio::time::timeout(APPROVAL_TIMEOUT, answer) => matches!(r, Ok(Ok(true))),
-            _ = conn.closed() => false,
+        let answer = tokio::select! {
+            r = tokio::time::timeout(APPROVAL_TIMEOUT, answer) => match r {
+                Ok(Ok(p)) => p,
+                _ => None,
+            },
+            // Quem pediu desistiu, ou vai voltar com a senha.
+            _ = conn.closed() => {
+                shared.emit(NodeEvent::ApprovalClosed);
+                if queued {
+                    shared.asks.lock().unwrap().release();
+                }
+                return Ok(());
+            }
         };
         shared.emit(NodeEvent::ApprovalClosed);
-        if !ok {
+        if queued {
+            shared
+                .asks
+                .lock()
+                .unwrap()
+                .end(answer.is_some(), Instant::now());
+        }
+        let Some(p) = answer else {
             wire::send(&mut tx, &AuthReply::Denied(Denied::Rejected)).await?;
             return refuse(&conn, tx).await;
+        };
+        perms = p;
+        // No Android, aceitar abre a autorização de captura do sistema.
+        let end = Instant::now() + APPROVAL_TIMEOUT;
+        while !shared.platform.ready() && Instant::now() < end && conn.close_reason().is_none() {
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
+    }
+    if !shared.platform.ready() {
+        wire::send(&mut tx, &AuthReply::Denied(Denied::NotSharing)).await?;
+        return refuse(&conn, tx).await;
     }
 
     let Some(_slot) = shared.claim_session(peer, &conn) else {
         wire::send(&mut tx, &AuthReply::Denied(Denied::Busy)).await?;
         return refuse(&conn, tx).await;
     };
+    shared.set_perms(perms);
+    let resume = shared.new_resume(&fingerprint);
+    let mac = key
+        .map(|k| k.proof(Role::Host, &binding))
+        .unwrap_or_default();
     let info = shared.info();
-    let mac = key.proof(Role::Host, &binding);
-    wire::send(&mut tx, &AuthReply::Accepted { mac, info }).await?;
+    wire::send(&mut tx, &AuthReply::Accepted { mac, info, resume }).await?;
     shared.emit(NodeEvent::SessionStarted {
         peer,
         name: name.clone(),
+        perms,
     });
     let r = session(&shared, &conn, tx, rx, peer).await;
+    let left = matches!(
+        conn.close_reason(),
+        Some(quinn::ConnectionError::ApplicationClosed(ref c)) if c.error_code == CLOSE_BYE.into()
+    );
     conn.close(CLOSE_BYE.into(), b"");
+    // Só uma queda de rede deixa voltar sem pedir de novo.
+    let dropped = r.is_err() && !left && !shared.ended_here(&conn);
+    shared.session_over(&fingerprint, dropped);
     shared.emit(NodeEvent::SessionEnded { name });
     r
+}
+
+/// Confere a senha sem que ela trafegue. `None` se estiver errada.
+async fn check(
+    tx: &mut quinn::SendStream,
+    rx: &mut RecvStream,
+    secret: &str,
+    theirs: &[u8],
+    binding: &[u8; 32],
+) -> Result<Option<SessionKey>> {
+    let (pake, msg) = Pake::start(Role::Host, secret);
+    wire::send(tx, &HelloReply::Challenge { pake: msg }).await?;
+    let proof: Proof =
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, wire::recv(rx, wire::MAX_PREAUTH)).await??;
+    Ok(pake
+        .finish(theirs)
+        .ok()
+        .map(|k| k.1)
+        .filter(|k| k.verify(Role::Viewer, binding, &proof.mac)))
+}
+
+/// Limita os pedidos na tela: um por vez, e uma pausa depois de recusas
+/// seguidas, para ninguém vencer pelo cansaço.
+#[derive(Default)]
+pub(crate) struct Asks {
+    open: bool,
+    refused: Vec<Instant>,
+}
+
+impl Asks {
+    const MAX_REFUSED: usize = 3;
+    const WINDOW: Duration = Duration::from_secs(60);
+
+    fn begin(&mut self, now: Instant) -> std::result::Result<(), Denied> {
+        self.refused.retain(|t| now - *t < Self::WINDOW);
+        if self.refused.len() >= Self::MAX_REFUSED {
+            let left = Self::WINDOW - (now - self.refused[0]);
+            return Err(Denied::TooManyAttempts {
+                wait_secs: left.as_secs() as u32 + 1,
+            });
+        }
+        if self.open {
+            return Err(Denied::Busy);
+        }
+        self.open = true;
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        self.open = false;
+    }
+
+    fn end(&mut self, accepted: bool, now: Instant) {
+        self.open = false;
+        if accepted {
+            self.refused.clear();
+        } else {
+            self.refused.push(now);
+        }
+    }
 }
 
 /// Deixa a recusa chegar antes de fechar.
@@ -182,18 +343,25 @@ async fn session(
     }
     let _close = CloseFlow(flow.clone());
 
-    std::thread::Builder::new().name("anyrust-video".into()).spawn({
-        let (platform, flow, ctl, out) =
-            (platform.clone(), flow.clone(), ctl.clone(), out_tx.clone());
-        move || video_loop(&*platform, &flow, &ctl, &frame_tx, &out)
-    })?;
-    std::thread::Builder::new().name("anyrust-entrada".into()).spawn({
-        let (platform, out) = (platform.clone(), out_tx.clone());
-        move || input_loop(&*platform, &input_rx, &out)
-    })?;
+    std::thread::Builder::new()
+        .name("anyrust-video".into())
+        .spawn({
+            let (platform, flow, ctl, out) =
+                (platform.clone(), flow.clone(), ctl.clone(), out_tx.clone());
+            move || video_loop(&*platform, &flow, &ctl, &frame_tx, &out)
+        })?;
+    std::thread::Builder::new()
+        .name("anyrust-entrada".into())
+        .spawn({
+            let (platform, out) = (platform.clone(), out_tx.clone());
+            let shared = shared.clone();
+            move || input_loop(&*platform, &shared, &input_rx, &out)
+        })?;
 
     // Último texto que passou em qualquer direção, para não devolver o eco.
-    let clip = Arc::new(std::sync::Mutex::new(blocking(&platform, |p| p.clipboard_get()).await));
+    let clip = Arc::new(std::sync::Mutex::new(
+        blocking(&platform, |p| p.clipboard_get()).await,
+    ));
 
     let frames = async {
         while let Some((id, f)) = frame_rx.recv().await {
@@ -221,6 +389,7 @@ async fn session(
                     let _ = input_tx.send(Pointer::Display(d));
                 }
                 ToHost::Keyframe => ctl.keyframe.store(true, Ordering::Relaxed),
+                ToHost::Clipboard(_) if !shared.perms().clipboard => {}
                 ToHost::Clipboard(t) => {
                     *clip.lock().unwrap() = Some(t.clone());
                     blocking(&platform, move |p| p.clipboard_set(&t)).await;
@@ -284,14 +453,24 @@ async fn session(
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let info = shared.info();
-            if info.displays != last.displays || info.can_control != last.can_control {
+            if info.displays != last.displays
+                || info.can_control != last.can_control
+                || info.perms != last.perms
+            {
+                if last.perms.control && !info.perms.control {
+                    // O que estava apertado não pode ficar assim.
+                    let _ = input_tx.send(Pointer::Event(Input::ReleaseAll));
+                }
                 let _ = out_tx.send(ToViewer::Info(info.clone()));
-                last = info;
+                last = info.clone();
             }
             let now = blocking(&platform, |p| p.clipboard_get()).await;
             let mut c = clip.lock().unwrap();
             if now.is_some() && now != *c {
                 *c = now.clone();
+                if !info.perms.clipboard {
+                    continue;
+                }
                 if let Some(t) = now.filter(|t| t.len() < wire::MAX_CONTROL / 2) {
                     let _ = out_tx.send(ToViewer::Clipboard(t));
                 }
@@ -405,6 +584,7 @@ fn newer(a: u32, b: u32) -> bool {
 
 fn input_loop(
     platform: &dyn HostPlatform,
+    shared: &Shared,
     rx: &std_mpsc::Receiver<Pointer>,
     out: &mpsc::UnboundedSender<ToViewer>,
 ) {
@@ -417,6 +597,15 @@ fn input_loop(
     };
     let mut last = 0u32;
     while let Ok(p) = rx.recv() {
+        let perms = shared.perms();
+        let allowed = match &p {
+            Pointer::Display(_) | Pointer::Event(Input::ReleaseAll) => true,
+            Pointer::Event(Input::Paste(_)) => perms.control && perms.clipboard,
+            _ => perms.control,
+        };
+        if !allowed {
+            continue;
+        }
         match p {
             Pointer::Move { seq, x, y } => {
                 // Datagramas chegam fora de ordem; movimento velho é ignorado.
@@ -444,6 +633,9 @@ fn input_loop(
 }
 
 async fn receive_file(shared: &Shared, mut s: RecvStream) -> Result<PathBuf> {
+    if !shared.perms().files {
+        bail!("o envio de arquivos não foi liberado");
+    }
     let h: FileHeader = wire::recv(&mut s, wire::MAX_PREAUTH).await?;
     let dir = shared
         .platform

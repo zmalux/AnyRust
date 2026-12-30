@@ -193,10 +193,7 @@ impl H264Encoder {
         // SAFETY: a taxa pode mudar a qualquer momento após o início.
         let api = unsafe { self.inner.raw_api() };
         // O teto nunca pode ficar abaixo do alvo.
-        let (max, target) = (
-            sys::ENCODER_OPTION_MAX_BITRATE,
-            sys::ENCODER_OPTION_BITRATE,
-        );
+        let (max, target) = (sys::ENCODER_OPTION_MAX_BITRATE, sys::ENCODER_OPTION_BITRATE);
         let order = if self.bitrate > self.applied {
             [max, target]
         } else {
@@ -265,7 +262,11 @@ impl<G: ScreenGrabber> SoftwareVideo<G> {
 
     fn encode(&mut self, started: Instant) -> Result<Option<EncodedFrame>> {
         let (w, h) = (self.yuv.w, self.yuv.h);
-        if self.encoder.as_ref().is_none_or(|e| e.ready && e.dims != (w, h)) {
+        if self
+            .encoder
+            .as_ref()
+            .is_none_or(|e| e.ready && e.dims != (w, h))
+        {
             self.encoder = Some(H264Encoder::new(self.bitrate)?);
         }
         let enc = self.encoder.as_mut().expect("criado acima");
@@ -368,8 +369,7 @@ fn downscale(
         &packed,
         fir::PixelType::U8x4,
     )?;
-    let mut dst =
-        fir::images::Image::from_slice_u8(w as u32, h as u32, out, fir::PixelType::U8x4)?;
+    let mut dst = fir::images::Image::from_slice_u8(w as u32, h as u32, out, fir::PixelType::U8x4)?;
     let opts = fir::ResizeOptions::new()
         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Bilinear))
         .use_alpha(false);
@@ -484,11 +484,7 @@ impl TestPattern {
 }
 
 impl ScreenGrabber for TestPattern {
-    fn grab(
-        &mut self,
-        _: Duration,
-        sink: &mut dyn FnMut(Bgra<'_>) -> Result<()>,
-    ) -> Result<bool> {
+    fn grab(&mut self, _: Duration, sink: &mut dyn FnMut(Bgra<'_>) -> Result<()>) -> Result<bool> {
         let (width, height) = (self.width, self.height);
         let data = self.draw();
         sink(Bgra {

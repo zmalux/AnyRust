@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const ALPN_PEER: &[u8] = b"anyrust-peer/1";
 /// Usado só para abrir passagem no NAT; o aperto de mão falha de propósito.
 pub const ALPN_PUNCH: &[u8] = b"anyrust-punch/1";
@@ -53,6 +53,26 @@ pub struct HostInfo {
     pub displays: Vec<Display>,
     /// Falso quando o aparelho só permite ver (ex.: acessibilidade desligada).
     pub can_control: bool,
+    /// O que a pessoa liberou nesta sessão.
+    pub perms: Perms,
+}
+
+/// O que quem se conecta pode fazer. Ver a tela está sempre incluído.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Perms {
+    pub control: bool,
+    pub clipboard: bool,
+    pub files: bool,
+}
+
+impl Default for Perms {
+    fn default() -> Self {
+        Self {
+            control: true,
+            clipboard: true,
+            files: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,12 +111,32 @@ pub struct Hello {
     pub version: u16,
     pub name: String,
     pub platform: Platform,
-    pub pake: Vec<u8>,
+    pub auth: Auth,
+}
+
+/// Como quem se conecta quer entrar.
+#[derive(Serialize, Deserialize)]
+pub enum Auth {
+    /// Sem senha: a pessoa do outro lado decide.
+    Ask,
+    /// `remember` pede para entrar sem senha nas próximas vezes.
+    Password { pake: Vec<u8>, remember: bool },
+    /// Volta a uma sessão que caiu, com o código recebido no começo dela.
+    Resume { pake: Vec<u8> },
 }
 
 #[derive(Serialize, Deserialize)]
 pub enum HelloReply {
-    Challenge { pake: Vec<u8> },
+    Challenge {
+        pake: Vec<u8>,
+    },
+    /// A pessoa do outro lado está vendo o pedido. `password` diz se também
+    /// dá para entrar com senha.
+    Asking {
+        password: bool,
+    },
+    /// Entrada liberada sem perguntar, porque este aparelho já é conhecido.
+    Known,
     Denied(Denied),
 }
 
@@ -109,17 +149,31 @@ pub struct Proof {
 pub enum AuthReply {
     /// A senha está certa e a pessoa do outro lado precisa aceitar.
     WaitingApproval,
-    Accepted { mac: Vec<u8>, info: HostInfo },
+    Accepted {
+        /// Vazio quando não houve senha.
+        mac: Vec<u8>,
+        info: HostInfo,
+        /// Código para voltar se a conexão cair.
+        resume: String,
+    },
     Denied(Denied),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Denied {
     WrongPassword,
-    TooManyAttempts { wait_secs: u32 },
+    /// Só entra com senha; ninguém será perguntado.
+    NeedsPassword,
+    /// O código da sessão que caiu não vale mais.
+    Expired,
+    TooManyAttempts {
+        wait_secs: u32,
+    },
     Rejected,
     Busy,
-    Version { host: u16 },
+    Version {
+        host: u16,
+    },
     NotSharing,
 }
 
@@ -127,9 +181,11 @@ impl std::fmt::Display for Denied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::WrongPassword => f.write_str("Senha incorreta."),
+            Self::NeedsPassword => f.write_str("Esse aparelho só aceita conexões com senha."),
+            Self::Expired => f.write_str("A sessão anterior acabou. Conecte de novo."),
             Self::TooManyAttempts { wait_secs } => write!(
                 f,
-                "Muitas tentativas erradas. Tente de novo em {wait_secs} segundos."
+                "Muitas tentativas seguidas. Tente de novo em {wait_secs} segundos."
             ),
             Self::Rejected => f.write_str("A pessoa do outro lado recusou a conexão."),
             Self::Busy => f.write_str("Esse aparelho já está em outra sessão."),
@@ -137,9 +193,7 @@ impl std::fmt::Display for Denied {
                 f,
                 "As versões do AnyRust são diferentes (a sua fala o protocolo {VERSION}, a outra o {host}). Atualize os dois aparelhos."
             ),
-            Self::NotSharing => {
-                f.write_str("Esse aparelho não está compartilhando a tela agora.")
-            }
+            Self::NotSharing => f.write_str("Esse aparelho não está compartilhando a tela agora."),
         }
     }
 }
@@ -170,9 +224,15 @@ pub enum ToViewer {
 /// Pacotes avulsos, sem retransmissão. Só o mais novo interessa.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Datagram {
-    Move { seq: u32, x: u16, y: u16 },
+    Move {
+        seq: u32,
+        x: u16,
+        y: u16,
+    },
     /// Último quadro já decodificado e pronto para a tela.
-    Ack { frame: u64 },
+    Ack {
+        frame: u64,
+    },
 }
 
 /// Coordenadas vão de 0 a 65535 na tela inteira, então não dependem da
@@ -187,8 +247,14 @@ pub enum Input {
         y: u16,
     },
     /// Em pontos de rolagem; 120 equivale a um clique da roda.
-    Scroll { dx: i32, dy: i32 },
-    Key { key: Key, down: bool },
+    Scroll {
+        dx: i32,
+        dy: i32,
+    },
+    Key {
+        key: Key,
+        down: bool,
+    },
     /// Texto pronto, com acentos. Não depende do layout do teclado remoto.
     Text(String),
     /// Cola este texto. Vai junto com a entrada para não chegar antes nem

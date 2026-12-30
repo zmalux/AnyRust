@@ -36,8 +36,12 @@ pub trait HostPlatform: Send + Sync + 'static {
     fn ready(&self) -> bool {
         true
     }
-    fn open_video(&self, display: u8, quality: Quality, bitrate: u32)
-    -> Result<Box<dyn VideoSource>>;
+    fn open_video(
+        &self,
+        display: u8,
+        quality: Quality,
+        bitrate: u32,
+    ) -> Result<Box<dyn VideoSource>>;
     fn open_input(&self, display: u8) -> Result<Box<dyn InputSink>>;
     fn clipboard_get(&self) -> Option<String> {
         None
