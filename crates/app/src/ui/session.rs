@@ -58,7 +58,8 @@ impl SessionView {
             keys: Keys::default(),
             keyboard: false,
             more_keys: false,
-            touched: cfg!(target_os = "android"),
+            // A variável serve para ver a tela do celular num computador.
+            touched: cfg!(target_os = "android") || std::env::var_os("ANYRUST_TOUCH").is_some(),
             bar: true,
             focused: true,
             was_dragging: false,
@@ -400,7 +401,12 @@ impl SessionView {
     }
 
     fn key_button(&mut self, ui: &mut Ui, name: &str, k: Key) {
-        if ui.button(name).clicked() {
+        // A fonte comum não tem setas; a monoespaçada tem.
+        let label = match k {
+            Key::Left | Key::Right | Key::Up | Key::Down => RichText::new(name).monospace(),
+            _ => name.into(),
+        };
+        if ui.button(label).clicked() {
             let v = self.keys.tap(k);
             self.send(v);
         }

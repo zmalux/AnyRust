@@ -457,7 +457,7 @@ impl TestPattern {
         let (w, t) = (self.width, self.tick as usize);
         let (bx, by) = ((t * 7) % (w * 3 / 4), (t * 3) % (self.height / 2));
         for (y, row) in self.buf.chunks_exact_mut(w * 4).enumerate() {
-            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let inside = (bx..bx + w / 4).contains(&x) && (by..by + 200).contains(&y);
                 let ink = (x / 2 * 31 + y / 2 * 17) % 7 == 0 && y % 20 < 12;
                 let c = match (inside, ink) {
@@ -531,8 +531,10 @@ mod tests {
         let reference = &v.grabber.buf;
         let err: u64 = img
             .data
-            .chunks_exact(4)
-            .zip(reference.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<4>().0)
             .map(|(a, b)| a[1].abs_diff(b[1]) as u64)
             .sum();
         let mean = err as f64 / (640.0 * 360.0);

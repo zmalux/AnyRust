@@ -37,14 +37,37 @@ pub fn run() -> anyhow::Result<()> {
         "AnyRust",
         options,
         Box::new(|cc| {
-            Ok(Box::new(ui::App::new(
+            let app = ui::App::new(
                 cc,
                 Arc::new(desktop::Desktop),
                 Arc::new(shell::NoShell),
                 settings::data_dir(),
                 desktop::device_name(),
-            )?))
+            );
+            // `{:#}` traz também a causa, que a conversão direta perderia.
+            Ok(Box::new(app.map_err(|e| format!("{e:#}"))?))
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Mostra um erro que impede o app de abrir. No Windows não há console, então
+/// ele vai para uma janela.
+#[cfg(not(target_os = "android"))]
+pub fn fatal(msg: &str) {
+    eprintln!("{msg}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        // SAFETY: os dois textos terminam em zero e vivem durante a chamada.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                wide(msg).as_ptr(),
+                wide("AnyRust").as_ptr(),
+                MB_ICONERROR,
+            );
+        }
+    }
 }

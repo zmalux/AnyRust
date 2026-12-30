@@ -153,7 +153,8 @@ async fn direct_session_carries_everything() {
         .unwrap();
     until("vídeo", 15, || v.stats().frames > 30).await;
     assert_eq!(v.phase(), Phase::Active);
-    assert_eq!(v.info().unwrap().name, "PC de teste");
+    // O nome escolhido nas configurações vale mais que o nome da máquina.
+    assert_eq!(v.info().unwrap().name, "teste");
     let img = {
         let mut img = None;
         until("imagem", 5, || {
