@@ -10,7 +10,7 @@ use anyhow::Result;
 use anyrust_core::{
     HostPlatform, Identity, Node, NodeConfig, NodeEvent,
     node::ServerStatus,
-    platform::{InputSink, VideoSource},
+    platform::{CursorSource, InputSink, VideoSource},
     protocol::*,
     rendezvous::Server,
     video::{SoftwareVideo, TestPattern},
@@ -40,7 +40,32 @@ impl InputSink for Sink {
     }
 }
 
+/// Parado num canto, com um desenho de 2 x 1.
+struct Pointer(Option<Cursor>);
+
+fn drawing() -> Cursor {
+    Cursor::Shape {
+        width: 2,
+        height: 1,
+        hot_x: 1,
+        hot_y: 0,
+        rgba: vec![255, 0, 0, 255, 0, 0, 0, 0],
+    }
+}
+
+impl CursorSource for Pointer {
+    fn position(&mut self, _: u8) -> Option<(u16, u16)> {
+        Some((1234, 65535))
+    }
+    fn look(&mut self) -> Option<Cursor> {
+        self.0.take()
+    }
+}
+
 impl HostPlatform for Fake {
+    fn open_cursor(&self) -> Option<Box<dyn CursorSource>> {
+        Some(Box::new(Pointer(Some(drawing()))))
+    }
     fn info(&self) -> HostInfo {
         HostInfo {
             name: "PC de teste".into(),
@@ -190,6 +215,15 @@ async fn direct_session_carries_everything() {
         img.unwrap()
     };
     assert_eq!((img.width, img.height), (1280, 720));
+
+    let mut look = None;
+    until("cursor", 5, || {
+        look = look.take().or_else(|| v.take_cursor());
+        look.is_some() && v.cursor_at().is_some()
+    })
+    .await;
+    assert_eq!(look, Some(drawing()));
+    assert_eq!(v.cursor_at(), Some((1234, 65535)));
 
     v.pointer_move(100, 200);
     v.button(Button::Left, true, 100, 200);

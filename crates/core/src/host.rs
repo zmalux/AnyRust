@@ -21,7 +21,7 @@ use crate::{
     flow::Flow,
     net,
     node::{NodeEvent, Shared},
-    platform::EncodedFrame,
+    platform::{CursorSource, EncodedFrame},
     protocol::*,
     video::FPS,
     wire,
@@ -358,6 +358,16 @@ async fn session(
             move || input_loop(&*platform, &shared, &input_rx, &out)
         })?;
 
+    if let Some(cursor) = platform.open_cursor() {
+        std::thread::Builder::new()
+            .name("anyrust-cursor".into())
+            .spawn({
+                let (flow, ctl, out, conn) =
+                    (flow.clone(), ctl.clone(), out_tx.clone(), conn.clone());
+                move || cursor_loop(cursor, &flow, &ctl, &conn, &out)
+            })?;
+    }
+
     // Último texto que passou em qualquer direção, para não devolver o eco.
     let clip = Arc::new(std::sync::Mutex::new(
         blocking(&platform, |p| p.clipboard_get()).await,
@@ -406,6 +416,7 @@ async fn session(
                     let _ = input_tx.send(Pointer::Move { seq, x, y });
                 }
                 Ok(Datagram::Ack { frame }) => flow.with(|f| f.on_ack(frame, Instant::now())),
+                Ok(Datagram::CursorAt { .. }) => {}
                 Err(e) => debug!("datagrama inválido: {e}"),
             }
         }
@@ -577,8 +588,40 @@ fn video_loop(
     }
 }
 
+/// Conta a quem vê como é o cursor daqui e onde ele está.
+fn cursor_loop(
+    mut src: Box<dyn CursorSource>,
+    flow: &Flow,
+    ctl: &VideoCtl,
+    conn: &Connection,
+    out: &mpsc::UnboundedSender<ToViewer>,
+) {
+    let mut last = None;
+    let mut sent = Instant::now();
+    let mut seq = 0u32;
+    while !flow.is_closed() {
+        if let Some(c) = src.look()
+            && out.send(ToViewer::Cursor(c)).is_err()
+        {
+            return;
+        }
+        let at = src.position(ctl.display.load(Ordering::Relaxed));
+        // Repete parado, porque um datagrama pode se perder.
+        if let Some((x, y)) = at
+            && (at != last || sent.elapsed() > Duration::from_millis(400))
+        {
+            seq = seq.wrapping_add(1);
+            let d = postcard::to_stdvec(&Datagram::CursorAt { seq, x, y }).expect("tamanho fixo");
+            let _ = conn.send_datagram(d.into());
+            sent = Instant::now();
+        }
+        last = at;
+        std::thread::sleep(Duration::from_millis(12));
+    }
+}
+
 /// `true` se `a` veio depois de `b`, mesmo com o contador dando a volta.
-fn newer(a: u32, b: u32) -> bool {
+pub(crate) fn newer(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
@@ -624,6 +667,9 @@ fn input_loop(
                     platform.clipboard_set(t);
                 }
                 sink.input(&e);
+                if let Some(n) = sink.take_notice() {
+                    let _ = out.send(ToViewer::Notice(n));
+                }
             }
             Pointer::Display(d) => sink.set_display(d),
         }

@@ -9,7 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail};
 use anyrust_core::{
-    protocol::{Button, Key},
+    platform::CursorSource,
+    protocol::{Button, Cursor, Key},
     video::{Bgra, ScreenGrabber},
 };
 use windows_capture::{
@@ -18,12 +19,14 @@ use windows_capture::{
     monitor::Monitor,
 };
 use windows_sys::Win32::{
-    Foundation::{LPARAM, RECT},
+    Foundation::{CloseHandle, HANDLE, LPARAM, POINT, RECT},
     Graphics::Gdi::*,
+    Security::*,
     System::Power::{
         ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
     },
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    System::Threading::*,
+    UI::{Controls::Dialogs::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
 use super::{Inject, Rect};
@@ -60,6 +63,8 @@ pub fn displays() -> Vec<Rect> {
 /// Se o DXGI já funcionou nesta máquina, uma falha é passageira (troca de
 /// resolução, tela do UAC) e o GDI fica só por um instante.
 static DXGI_WORKS: AtomicBool = AtomicBool::new(false);
+/// O cursor já vem desenhado nas imagens capturadas.
+static IN_IMAGE: AtomicBool = AtomicBool::new(false);
 
 pub struct Grabber {
     kind: Kind,
@@ -90,6 +95,8 @@ impl Grabber {
         let kind = match Dxgi::new(r) {
             Ok(d) => Kind::Dxgi(d),
             Err(e) => {
+                // O GDI nunca inclui o cursor.
+                IN_IMAGE.store(false, Ordering::Relaxed);
                 tracing::info!("DXGI indisponível, usando GDI: {e:#}");
                 Kind::Gdi(Gdi::new(r)?)
             }
@@ -134,6 +141,12 @@ impl Dxgi {
             Err(DxgiError::Timeout) => return Ok(false),
             Err(e) => return Err(anyhow!("DXGI: {e}")),
         };
+        // Com cursor por software, o Windows o desenha na própria imagem e
+        // avisa que não há um cursor separado.
+        let i = frame.frame_info();
+        if i.LastMouseUpdateTime != 0 {
+            IN_IMAGE.store(!i.PointerPosition.Visible.as_bool(), Ordering::Relaxed);
+        }
         // Só o cursor se mexeu. Ele é desenhado do outro lado.
         if self.primed && frame.frame_info().LastPresentTime == 0 {
             return Ok(false);
@@ -299,12 +312,235 @@ impl ScreenGrabber for Grabber {
     }
 }
 
-pub struct Injector;
+pub struct Pointer {
+    /// Último cursor lido e se ele já vinha na imagem.
+    last: Option<(isize, u32, bool)>,
+    at: (i32, i32),
+}
+
+impl Pointer {
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            last: None,
+            at: (0, 0),
+        })
+    }
+}
+
+impl CursorSource for Pointer {
+    fn position(&mut self, display: u8) -> Option<(u16, u16)> {
+        let r = super::rect_of(display).ok()?;
+        super::cursor::within(r, self.at.0, self.at.1)
+    }
+
+    fn look(&mut self) -> Option<Cursor> {
+        // SAFETY: só preenche a estrutura, que tem o tamanho informado.
+        let (ok, c) = unsafe {
+            let mut c: CURSORINFO = std::mem::zeroed();
+            c.cbSize = size_of::<CURSORINFO>() as u32;
+            (GetCursorInfo(&raw mut c) != 0, c)
+        };
+        if !ok {
+            // Tela do UAC ou de bloqueio.
+            return (self.last.replace((0, u32::MAX, false)) != Some((0, u32::MAX, false)))
+                .then_some(Cursor::Unknown);
+        }
+        self.at = (c.ptScreenPos.x, c.ptScreenPos.y);
+        let on_screen = c.flags & CURSOR_SHOWING != 0;
+        // Fora de um monitor, o DXGI dele também diz que não há cursor.
+        let inside = displays()
+            .iter()
+            .any(|r| super::cursor::within(*r, self.at.0, self.at.1).is_some());
+        let drawn = on_screen && inside && IN_IMAGE.load(Ordering::Relaxed);
+        let now = (c.hCursor as isize, c.flags, drawn);
+        if self.last.replace(now) == Some(now) {
+            return None;
+        }
+        Some(if drawn {
+            Cursor::InImage
+        } else if on_screen {
+            shape(c.hCursor).unwrap_or(Cursor::Unknown)
+        } else if c.flags & CURSOR_SUPPRESSED != 0 {
+            // Escondido por falta de mouse ou uso do toque, não por um programa.
+            Cursor::Unknown
+        } else {
+            Cursor::Hidden
+        })
+    }
+}
+
+/// Lê o desenho de um cursor, inclusive os personalizados. Dos animados, só o
+/// primeiro quadro.
+fn shape(c: HCURSOR) -> Option<Cursor> {
+    // SAFETY: tudo que é criado aqui é liberado antes de sair, e as leituras
+    // ficam dentro dos `w * h * 4` bytes de cada DIB.
+    unsafe {
+        let mut i: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(c, &raw mut i) == 0 {
+            return None;
+        }
+        let mut b: BITMAP = std::mem::zeroed();
+        let colored = !i.hbmColor.is_null();
+        let from = if colored { i.hbmColor } else { i.hbmMask };
+        GetObjectW(from, size_of::<BITMAP>() as i32, (&raw mut b).cast());
+        DeleteObject(i.hbmColor);
+        DeleteObject(i.hbmMask);
+        // Sem cor, as duas máscaras vêm empilhadas na mesma imagem.
+        let (w, h) = (b.bmWidth, if colored { b.bmHeight } else { b.bmHeight / 2 });
+        if !(1..=1024).contains(&w) || !(1..=1024).contains(&h) {
+            return None;
+        }
+        let on = |fill: u8| -> Option<Vec<u8>> {
+            let dc = CreateCompatibleDC(null_mut());
+            let mut info: BITMAPINFO = std::mem::zeroed();
+            info.bmiHeader = BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
+            let mut bits = null_mut();
+            let bmp = CreateDIBSection(
+                dc,
+                &raw const info,
+                DIB_RGB_COLORS,
+                &raw mut bits,
+                null_mut(),
+                0,
+            );
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let len = (w * h * 4) as usize;
+            let old = SelectObject(dc, bmp);
+            std::ptr::write_bytes(bits.cast::<u8>(), fill, len);
+            let ok = DrawIconEx(dc, 0, 0, c, w, h, 0, null_mut(), DI_NORMAL) != 0;
+            GdiFlush();
+            let v = std::slice::from_raw_parts(bits.cast::<u8>(), len).to_vec();
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            ok.then_some(v)
+        };
+        let (black, white) = (on(0)?, on(255)?);
+        let (w, h) = (w as usize, h as usize);
+        let rgba = super::cursor::from_black_and_white(&black, &white, w, h);
+        let hot = (i.xHotspot as i32, i.yHotspot as i32);
+        Some(super::cursor::pack(&rgba, w, h, hot))
+    }
+}
+
+/// Lê um dado de tamanho fixo do token de um processo.
+///
+/// # Safety
+/// `T` precisa ser a estrutura que o Windows associa a `class`.
+unsafe fn token_info<T: Copy>(process: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<T> {
+    // SAFETY: o tamanho passado é o de `T`, e o token é fechado aqui.
+    unsafe {
+        let mut token = null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &raw mut token) == 0 {
+            return None;
+        }
+        let mut v: T = std::mem::zeroed();
+        let mut len = 0;
+        let ok = GetTokenInformation(
+            token,
+            class,
+            (&raw mut v).cast(),
+            size_of::<T>() as u32,
+            &raw mut len,
+        );
+        CloseHandle(token);
+        (ok != 0).then_some(v)
+    }
+}
+
+/// Este processo roda como administrador.
+pub fn is_elevated() -> bool {
+    // SAFETY: `TokenElevation` preenche `TOKEN_ELEVATION`.
+    unsafe { token_info::<TOKEN_ELEVATION>(GetCurrentProcess(), TokenElevation) }
+        .is_some_and(|e| e.TokenIsElevated != 0)
+}
+
+/// Abre outra cópia como administrador, com o pedido normal do Windows.
+///
+/// Sem isso, o Windows ignora mouse e teclado do AnyRust em janelas de
+/// administrador, como o Gerenciador de Tarefas. `true` quando a outra cópia
+/// abriu e esta deve sair.
+pub fn elevate() -> bool {
+    const MARK: &str = "--administrador";
+    // SAFETY: `TokenElevationType` preenche um inteiro.
+    let kind = unsafe { token_info::<i32>(GetCurrentProcess(), TokenElevationType) };
+    // Só para contas de administrador. Nas outras, a cópia abriria em outra
+    // conta, com outro ID e outras configurações.
+    if kind != Some(TokenElevationTypeLimited) || std::env::args().any(|a| a == MARK) {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let (verb, file, args) = (wide("runas"), wide(exe.as_os_str()), wide(MARK));
+    // SAFETY: os textos terminam em zero e vivem até o fim da chamada.
+    unsafe {
+        let mut i: SHELLEXECUTEINFOW = std::mem::zeroed();
+        i.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        i.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        i.lpVerb = verb.as_ptr();
+        i.lpFile = file.as_ptr();
+        i.lpParameters = args.as_ptr();
+        i.nShow = SW_SHOWNORMAL;
+        ShellExecuteExW(&raw mut i) != 0
+    }
+}
+
+fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// Janela do Windows para escolher arquivos. Bloqueia até a pessoa responder.
+pub fn pick_files() -> Vec<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut buf = vec![0u16; 32 * 1024];
+    // SAFETY: `buf` vive durante a chamada e o tamanho informado é o dele.
+    let ok = unsafe {
+        let mut o: OPENFILENAMEW = std::mem::zeroed();
+        o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        o.lpstrFile = buf.as_mut_ptr();
+        o.nMaxFile = buf.len() as u32;
+        o.Flags = OFN_EXPLORER | OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+        GetOpenFileNameW(&raw mut o) != 0
+    };
+    if !ok {
+        return Vec::new();
+    }
+    // Um arquivo: o caminho. Vários: a pasta e depois cada nome.
+    let mut parts = buf
+        .split(|c| *c == 0)
+        .take_while(|p| !p.is_empty())
+        .map(|p| std::path::PathBuf::from(std::ffi::OsString::from_wide(p)));
+    let Some(first) = parts.next() else {
+        return Vec::new();
+    };
+    let names: Vec<_> = parts.map(|n| first.join(n)).collect();
+    if names.is_empty() { vec![first] } else { names }
+}
+
+pub struct Injector {
+    elevated: bool,
+}
 
 impl Injector {
     #[allow(clippy::unnecessary_wraps)]
     pub fn new() -> Result<Self> {
-        Ok(Self)
+        Ok(Self {
+            elevated: is_elevated(),
+        })
     }
 }
 
@@ -456,6 +692,29 @@ impl Inject for Injector {
         send(&[keyboard(vk, scan, f)]);
     }
 
+    fn is_blocked_at(&self, x: i32, y: i32) -> bool {
+        if self.elevated {
+            return false;
+        }
+        // SAFETY: o processo é fechado aqui, e `TokenElevation` preenche
+        // `TOKEN_ELEVATION`.
+        unsafe {
+            let mut pid = 0;
+            let w = WindowFromPoint(POINT { x, y });
+            if w.is_null() || GetWindowThreadProcessId(w, &raw mut pid) == 0 {
+                return false;
+            }
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if p.is_null() {
+                return false;
+            }
+            let e = token_info::<TOKEN_ELEVATION>(p, TokenElevation);
+            CloseHandle(p);
+            // Um processo comum nem pode ler o token de um administrador.
+            e.is_none_or(|e| e.TokenIsElevated != 0)
+        }
+    }
+
     fn text(&mut self, t: &str) {
         let mut v = Vec::new();
         for c in t.chars() {
@@ -472,5 +731,28 @@ impl Inject for Injector {
         for c in v.chunks(64) {
             send(c);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn system_cursors_can_be_read() {
+        for id in [IDC_ARROW, IDC_IBEAM, IDC_HAND] {
+            // SAFETY: cursores do sistema, que não precisam ser liberados.
+            let c = unsafe { LoadCursorW(null_mut(), id) };
+            let s = shape(c).expect("o Windows deixa ler os próprios cursores");
+            assert!(matches!(s, Cursor::Shape { .. }), "{s:?}");
+            assert!(s.is_valid());
+        }
+    }
+
+    #[test]
+    fn tokens_can_be_read() {
+        // SAFETY: `TokenElevationType` preenche um inteiro.
+        let kind = unsafe { token_info::<i32>(GetCurrentProcess(), TokenElevationType) };
+        assert!(kind.is_some_and(|k| (1..=3).contains(&k)), "{kind:?}");
     }
 }

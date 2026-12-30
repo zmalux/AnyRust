@@ -22,6 +22,10 @@ privado até a correção. Não abra uma issue pública com os detalhes.
 - **Quem recebeu o controle.** Mouse e teclado liberados permitem abrir programas,
   como se a pessoa estivesse sentada ali. Para mostrar sem esse risco, desmarque o
   controle ao aceitar.
+- **O AnyRust como administrador.** No Windows ele pede essa permissão ao abrir, porque
+  sem ela o sistema recusa cliques em janelas de administrador. Com ela, quem recebeu o
+  controle também mexe nessas janelas. Para evitar, recuse o pedido ou desligue a opção
+  em **Configurações**, **Geral e conexão**.
 - **Um aparelho já invadido.** Um programa malicioso na mesma conta lê o que você lê.
 - **Primeira conexão sem senha.** O ID tem cerca de 33 bits, e alguém com recursos
   conseguiria gerar um igual. Use senha se isso importar para você.

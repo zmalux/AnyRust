@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 pub const ALPN_PEER: &[u8] = b"anyrust-peer/1";
 /// Usado só para abrir passagem no NAT; o aperto de mão falha de propósito.
 pub const ALPN_PUNCH: &[u8] = b"anyrust-punch/1";
@@ -219,6 +219,49 @@ pub enum ToViewer {
     Clipboard(String),
     Notice(String),
     Bye(String),
+    Cursor(Cursor),
+}
+
+/// Aparência do cursor de quem compartilha.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Cursor {
+    /// Um programa escondeu o cursor.
+    Hidden,
+    /// O sistema já desenhou o cursor dentro da imagem.
+    InImage,
+    /// Existe um cursor, mas o sistema não deixa ler o desenho.
+    Unknown,
+    Shape {
+        width: u16,
+        height: u16,
+        /// Ponto que clica. Pode ficar fora do desenho.
+        hot_x: i16,
+        hot_y: i16,
+        /// RGBA, sem multiplicar pela transparência.
+        rgba: Vec<u8>,
+    },
+}
+
+/// Maior lado de um cursor transmitido.
+pub const MAX_CURSOR: u16 = 256;
+
+impl Cursor {
+    /// Falso quando os dados não combinam com o tamanho anunciado.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Self::Shape {
+                width,
+                height,
+                rgba,
+                ..
+            } => {
+                (1..=MAX_CURSOR).contains(width)
+                    && (1..=MAX_CURSOR).contains(height)
+                    && rgba.len() == usize::from(*width) * usize::from(*height) * 4
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Pacotes avulsos, sem retransmissão. Só o mais novo interessa.
@@ -232,6 +275,12 @@ pub enum Datagram {
     /// Último quadro já decodificado e pronto para a tela.
     Ack {
         frame: u64,
+    },
+    /// Onde o cursor está de verdade, de quem compartilha para quem vê.
+    CursorAt {
+        seq: u32,
+        x: u16,
+        y: u16,
     },
 }
 

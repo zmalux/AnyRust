@@ -89,6 +89,9 @@ struct State {
     stats: Stats,
     notice: Option<(Instant, String)>,
     clipboard: Option<String>,
+    cursor: Option<Cursor>,
+    /// Ordem do aviso, quando chegou e posição.
+    cursor_at: Option<(u32, Instant, (u16, u16))>,
 }
 
 enum Cmd {
@@ -129,6 +132,8 @@ impl Viewer {
                 stats: Stats::default(),
                 notice: None,
                 clipboard: None,
+                cursor: None,
+                cursor_at: None,
             }),
             frame: Mutex::new(None),
             cmds: Mutex::new(mpsc::unbounded_channel().0),
@@ -194,6 +199,19 @@ impl Viewer {
     /// Texto que o outro lado copiou desde a última consulta.
     pub fn take_clipboard(&self) -> Option<String> {
         self.0.state.lock().unwrap().clipboard.take()
+    }
+
+    /// Aparência nova do cursor remoto, se mudou desde a última consulta.
+    pub fn take_cursor(&self) -> Option<Cursor> {
+        self.0.state.lock().unwrap().cursor.take()
+    }
+
+    /// Onde o cursor remoto está de verdade, se o outro lado contou há pouco.
+    pub fn cursor_at(&self) -> Option<(u16, u16)> {
+        let s = self.0.state.lock().unwrap();
+        s.cursor_at
+            .filter(|(_, t, _)| t.elapsed() < Duration::from_secs(2))
+            .map(|(.., p)| p)
     }
 
     pub fn quality(&self) -> Quality {
@@ -397,6 +415,8 @@ impl Viewer {
         {
             let mut s = self.0.state.lock().unwrap();
             s.info = Some(info);
+            // Cada conexão recomeça a contagem.
+            s.cursor_at = None;
             s.stats.relayed = relayed;
         }
         self.set_phase(Phase::Active);
@@ -458,10 +478,38 @@ impl Viewer {
                     ToViewer::Info(i) => self.0.state.lock().unwrap().info = Some(i),
                     ToViewer::Clipboard(t) => self.0.state.lock().unwrap().clipboard = Some(t),
                     ToViewer::Notice(t) => self.set_notice(t),
+                    ToViewer::Cursor(c) if c.is_valid() => {
+                        self.0.state.lock().unwrap().cursor = Some(c);
+                    }
+                    ToViewer::Cursor(_) => tracing::debug!("cursor inválido"),
                     ToViewer::Bye(_) => return Ok::<_, anyhow::Error>(()),
                 }
                 (self.0.wake)();
             }
+        };
+        let datagrams = async {
+            loop {
+                let d = conn.read_datagram().await?;
+                let Ok(Datagram::CursorAt { seq, x, y }) = postcard::from_bytes(&d) else {
+                    continue;
+                };
+                {
+                    let mut s = self.0.state.lock().unwrap();
+                    if s.cursor_at
+                        .is_some_and(|(last, ..)| !crate::host::newer(seq, last))
+                    {
+                        continue;
+                    }
+                    let same = s.cursor_at.is_some_and(|(.., p)| p == (x, y));
+                    s.cursor_at = Some((seq, Instant::now(), (x, y)));
+                    if same {
+                        continue;
+                    }
+                }
+                (self.0.wake)();
+            }
+            #[allow(unreachable_code)]
+            Ok::<_, anyhow::Error>(())
         };
         // Repete a última confirmação, porque um datagrama pode se perder.
         let ticker = async {
@@ -477,6 +525,7 @@ impl Viewer {
             r = streams => r,
             r = commands => r,
             r = control => r,
+            r = datagrams => r,
             r = ticker => r,
             _ = self.stopped() => Ok(()),
         };

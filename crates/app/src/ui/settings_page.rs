@@ -104,6 +104,18 @@ impl App {
             let (color, text) = self.status();
             ui.label(RichText::new(text).color(color));
         });
+        #[cfg(windows)]
+        theme::card(ui, |ui| {
+            ui.heading("Janelas de administrador");
+            ui.checkbox(
+                &mut self.settings.admin,
+                "Abrir o AnyRust como administrador",
+            );
+            ui.label(muted("O Windows só deixa clicar em janelas de administrador, como o Gerenciador de Tarefas e algumas barras de tarefas, se o AnyRust também for. Vale na próxima vez que ele abrir. Para enviar arquivos assim, use ☰ Opções, porque o Windows bloqueia arrastar até a janela."));
+            if !crate::desktop::is_elevated() {
+                ui.label(RichText::new("Agora ele está aberto sem essa permissão.").color(WARN));
+            }
+        });
         ui.label(
             muted(format!(
                 "AnyRust {}. Porta UDP {}.",

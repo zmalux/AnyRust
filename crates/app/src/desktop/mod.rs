@@ -5,10 +5,14 @@ use std::path::PathBuf;
 use anyhow::Result;
 use anyrust_core::{
     HostPlatform,
-    platform::{InputSink, VideoSource},
+    platform::{CursorSource, InputSink, VideoSource},
     protocol::*,
     video::SoftwareVideo,
 };
+
+mod cursor;
+#[cfg(windows)]
+pub use sys::{elevate, is_elevated, pick_files};
 
 #[cfg(all(unix, not(target_os = "android")))]
 #[path = "x11.rs"]
@@ -50,7 +54,19 @@ impl HostPlatform for Desktop {
             held: Vec::new(),
             buttons: Vec::new(),
             wheel: (0, 0),
+            notice: None,
+            warned: None,
         }))
+    }
+
+    fn open_cursor(&self) -> Option<Box<dyn CursorSource>> {
+        match sys::Pointer::new() {
+            Ok(p) => Some(Box::new(p)),
+            Err(e) => {
+                tracing::warn!("cursor: {e:#}");
+                None
+            }
+        }
     }
 
     fn clipboard_get(&self) -> Option<String> {
@@ -110,6 +126,8 @@ fn rect_of(display: u8) -> Result<Rect> {
         .ok_or_else(|| anyhow::anyhow!("nenhum monitor encontrado"))
 }
 
+const BLOCKED: &str = "Essa janela roda como administrador, e o Windows não deixa o AnyRust clicar nela. No PC, abra o AnyRust de novo e aceite o pedido de administrador.";
+
 /// O que cada sistema precisa saber fazer.
 pub(crate) trait Inject {
     /// Move o cursor para um pixel da área de trabalho.
@@ -119,6 +137,17 @@ pub(crate) trait Inject {
     fn wheel(&mut self, dx: i32, dy: i32);
     fn key(&mut self, k: Key, down: bool);
     fn text(&mut self, t: &str);
+    /// O sistema recusa entrada nossa na janela deste ponto.
+    fn is_blocked_at(&self, _x: i32, _y: i32) -> bool {
+        false
+    }
+}
+
+/// Pixel da área de trabalho para uma posição de 0 a 65535 no monitor.
+fn to_pixel(r: Rect, x: u16, y: u16) -> (i32, i32) {
+    let axis =
+        |v: u16, o: i32, len: i32| o + (i64::from(v) * i64::from((len - 1).max(0)) / 65535) as i32;
+    (axis(x, r.x, r.w), axis(y, r.y, r.h))
 }
 
 /// Traduz a entrada remota e lembra o que ficou pressionado.
@@ -128,6 +157,8 @@ struct Sink<I> {
     held: Vec<Key>,
     buttons: Vec<Button>,
     wheel: (i32, i32),
+    notice: Option<String>,
+    warned: Option<std::time::Instant>,
 }
 
 impl<I: Inject> Sink<I> {
@@ -141,11 +172,8 @@ impl<I: Inject> Sink<I> {
 
 impl<I: Inject + Send> InputSink for Sink<I> {
     fn pointer_move(&mut self, x: u16, y: u16) {
-        let r = self.rect;
-        let axis = |v: u16, o: i32, len: i32| {
-            o + (i64::from(v) * i64::from((len - 1).max(0)) / 65535) as i32
-        };
-        self.inner.move_to(axis(x, r.x, r.w), axis(y, r.y, r.h));
+        let (x, y) = to_pixel(self.rect, x, y);
+        self.inner.move_to(x, y);
     }
 
     fn input(&mut self, e: &Input) {
@@ -158,6 +186,12 @@ impl<I: Inject + Send> InputSink for Sink<I> {
                 self.buttons.retain(|b| b != button);
                 if *down {
                     self.buttons.push(*button);
+                    let (x, y) = to_pixel(self.rect, *x, *y);
+                    let quiet = self.warned.is_none_or(|t| t.elapsed().as_secs() > 20);
+                    if quiet && self.inner.is_blocked_at(x, y) {
+                        self.warned = Some(std::time::Instant::now());
+                        self.notice = Some(BLOCKED.into());
+                    }
                 }
             }
             Input::Scroll { dx, dy } => {
@@ -190,6 +224,10 @@ impl<I: Inject + Send> InputSink for Sink<I> {
             }
             Input::Nav(_) => {}
         }
+    }
+
+    fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
     }
 
     fn set_display(&mut self, d: u8) {
@@ -237,6 +275,8 @@ mod tests {
             held: vec![],
             buttons: vec![],
             wheel: (0, 0),
+            notice: None,
+            warned: None,
         }
     }
 

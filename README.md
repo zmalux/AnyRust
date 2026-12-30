@@ -28,14 +28,18 @@ Feito para **Windows 10 e 11**, **Android 8 ou mais novo** e **Linux com X11**.
 | Sistema | O que já foi testado |
 |---|---|
 | Linux (X11) | Sessão completa entre duas telas: imagem, mouse, teclado, pedido, senha, permissões |
-| Windows | A versão 0.1 em um PC real, controlada pelo app Android; a interface 0.2, só no Wine |
-| Android | Nos dois sentidos, no emulador com Android 11; falta testar em um celular de verdade |
+| Windows | Imagem e controle em um PC real, a partir de um celular Android. Abrir como administrador, da 0.4, ainda não |
+| Android | Controlando um PC, em um celular real. Sendo controlado, só no emulador com Android 11 |
 
 ## Como usar
 
 1. Abra o AnyRust nos dois aparelhos.
 2. No que vai controlar, digite o **ID** do outro na barra de cima e aperte Enter.
 3. No outro, escolha o que liberar e toque em **Aceitar**.
+
+No Windows, o AnyRust pede permissão de administrador ao abrir. Sem ela, ele funciona,
+mas o sistema recusa cliques em janelas de administrador, como o Gerenciador de
+Tarefas. No celular aparece o cursor do próprio PC, com a aparência que ele tem lá.
 
 Para entrar em um aparelho sem ninguém por perto, crie uma senha nele em
 **Configurações**, **Segurança**. Quem se conecta digita a senha uma vez e pode

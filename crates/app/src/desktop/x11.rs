@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use anyrust_core::{
-    protocol::{Button, Key},
+    platform::CursorSource,
+    protocol::{Button, Cursor, Key},
     video::{Bgra, ScreenGrabber},
 };
 use enigo::{Axis, Coordinate, Direction, Enigo, Keyboard, Mouse, Settings};
@@ -12,6 +13,7 @@ use x11rb::{
     connection::Connection,
     protocol::{
         randr::ConnectionExt as _,
+        xfixes::ConnectionExt as _,
         xproto::{ConnectionExt as _, ImageFormat, Window},
     },
     rust_connection::RustConnection,
@@ -117,6 +119,65 @@ impl ScreenGrabber for Grabber {
             }
             std::thread::sleep(Duration::from_millis(8));
         }
+    }
+}
+
+pub struct Pointer {
+    conn: RustConnection,
+    root: Window,
+    serial: Option<u32>,
+    /// Perguntar os monitores abre uma conexão, então vale por um tempo.
+    rect: Option<(u8, Instant, Rect)>,
+}
+
+impl Pointer {
+    pub fn new() -> Result<Self> {
+        let (conn, root) = connect()?;
+        conn.xfixes_query_version(4, 0)?.reply()?;
+        Ok(Self {
+            conn,
+            root,
+            serial: None,
+            rect: None,
+        })
+    }
+}
+
+impl CursorSource for Pointer {
+    fn position(&mut self, display: u8) -> Option<(u16, u16)> {
+        let p = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        let r = match self.rect {
+            Some((d, t, r)) if d == display && t.elapsed() < Duration::from_secs(1) => r,
+            _ => {
+                let r = super::rect_of(display).ok()?;
+                self.rect = Some((display, Instant::now(), r));
+                r
+            }
+        };
+        super::cursor::within(r, p.root_x.into(), p.root_y.into())
+    }
+
+    fn look(&mut self) -> Option<Cursor> {
+        let i = self.conn.xfixes_get_cursor_image().ok()?.reply().ok()?;
+        if self.serial.replace(i.cursor_serial) == Some(i.cursor_serial) {
+            return None;
+        }
+        // O X11 entrega ARGB já multiplicado pela transparência.
+        let rgba: Vec<u8> = i
+            .cursor_image
+            .iter()
+            .flat_map(|p| {
+                let [b, g, r, a] = p.to_le_bytes();
+                let un = |v: u8| (u32::from(v) * 255 / u32::from(a.max(1))).min(255) as u8;
+                [un(r), un(g), un(b), a]
+            })
+            .collect();
+        Some(super::cursor::pack(
+            &rgba,
+            i.width.into(),
+            i.height.into(),
+            (i.xhot.into(), i.yhot.into()),
+        ))
     }
 }
 

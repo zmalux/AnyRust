@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use anyrust_core::{
     gestures::{self, Action, Gestures, Mode, v2},
-    protocol::{Button, HostInfo, Input, Key, Nav, Platform, Quality},
+    protocol::{Button, Cursor, HostInfo, Input, Key, Nav, Platform, Quality},
     viewer::{Phase, Viewer},
 };
 use eframe::egui::{
@@ -45,6 +45,11 @@ pub struct SessionView {
     /// O que está por cima da imagem e não pode virar toque remoto.
     covered: Vec<Rect>,
     touched: bool,
+    /// Aparência do cursor remoto. `None` enquanto ele não a contou.
+    cursor: Option<Cursor>,
+    cursor_texture: Option<TextureHandle>,
+    /// Último movimento feito aqui.
+    moved: Instant,
     bar: bool,
     focused: bool,
     was_dragging: bool,
@@ -84,6 +89,9 @@ impl SessionView {
             covered: Vec::new(),
             // A variável serve para ver a tela do celular num computador.
             touched: cfg!(target_os = "android") || std::env::var_os("ANYRUST_TOUCH").is_some(),
+            cursor: None,
+            cursor_texture: None,
+            moved: Instant::now(),
             bar: true,
             focused: true,
             was_dragging: false,
@@ -163,6 +171,22 @@ impl SessionView {
         if let Some(t) = self.viewer.take_clipboard() {
             ctx.copy_text(t.clone());
             shell.copy(&t);
+        }
+
+        if let Some(c) = self.viewer.take_cursor() {
+            if let Cursor::Shape {
+                width,
+                height,
+                rgba,
+                ..
+            } = &c
+            {
+                let size = [usize::from(*width), usize::from(*height)];
+                let img = ColorImage::from_rgba_unmultiplied(size, rgba);
+                self.cursor_texture =
+                    Some(ctx.load_texture("cursor remoto", img, TextureOptions::LINEAR));
+            }
+            self.cursor = Some(c);
         }
 
         let phase = self.viewer.phase();
@@ -557,6 +581,18 @@ impl SessionView {
                 ui.close();
             }
             if info.perms.files {
+                #[cfg(windows)]
+                if ui.button("Enviar arquivos…").clicked() {
+                    let v = self.viewer.clone();
+                    // A janela de escolha bloqueia até a resposta.
+                    std::thread::spawn(move || {
+                        for f in crate::desktop::pick_files() {
+                            v.send_file(f);
+                        }
+                    });
+                    ui.close();
+                }
+                #[cfg(not(windows))]
                 ui.label(theme::muted(
                     "Arraste um arquivo para a janela para enviá-lo.",
                 ));
@@ -669,9 +705,8 @@ impl SessionView {
             }
             None => overlay(ui, "Aguardando a primeira imagem…"),
         }
-        if self.touched && self.gestures.mode == Mode::Trackpad {
-            let c = self.gestures.to_local(self.gestures.cursor);
-            draw_cursor(&painter, area.min + vec2(c.x, c.y));
+        if self.touched && self.gestures.mode != Mode::Phone {
+            self.remote_cursor(&painter, area.min, rect);
         }
         if !active {
             return;
@@ -683,6 +718,48 @@ impl SessionView {
         self.keyboard_events(ui, shell);
         for f in ui.input(|i| i.raw.dropped_files.clone()) {
             self.viewer.send_file(f.path().to_path_buf());
+        }
+    }
+
+    /// Desenha o cursor do outro aparelho, com a aparência que ele tem lá.
+    fn remote_cursor(&mut self, p: &egui::Painter, origin: Pos2, image: Rect) {
+        // Durante o gesto, a posição daqui é a mais nova. Depois vale a de lá,
+        // que pode ser outra se alguém mexeu no mouse ou o clique foi barrado.
+        let mine = self.moved.elapsed() < SETTLE;
+        match self.viewer.cursor_at() {
+            Some((x, y)) if !mine => {
+                self.gestures.cursor = v2(f32::from(x) / 65535.0, f32::from(y) / 65535.0);
+            }
+            _ if mine => p
+                .ctx()
+                .request_repaint_after(SETTLE.saturating_sub(self.moved.elapsed())),
+            _ => {}
+        }
+        let c = self.gestures.to_local(self.gestures.cursor);
+        let at = origin + vec2(c.x, c.y);
+        match (&self.cursor, &self.cursor_texture) {
+            (Some(Cursor::Hidden | Cursor::InImage), _) => {}
+            (Some(Cursor::Shape { hot_x, hot_y, .. }), Some(t)) => {
+                let info = self.viewer.info();
+                let real = info
+                    .as_ref()
+                    .and_then(|i| i.displays.get(usize::from(self.viewer.display())))
+                    .map_or(self.size.x, |d| d.width as f32);
+                let size = t.resolution_vec2();
+                // Na escala da imagem, mas nunca pequeno demais para achar.
+                let k = (image.width() / real.max(1.0)).max(MIN_CURSOR / size.max_elem());
+                let min = at - vec2(f32::from(*hot_x), f32::from(*hot_y)) * k;
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                p.image(
+                    t.id(),
+                    Rect::from_min_size(min, size * k),
+                    uv,
+                    Color32::WHITE,
+                );
+            }
+            // Só o toque indireto precisa de um cursor inventado.
+            _ if self.gestures.mode == Mode::Trackpad => draw_cursor(p, at),
+            _ => {}
         }
     }
 
@@ -759,6 +836,9 @@ impl SessionView {
         actions.extend(self.gestures.tick(now));
         let q = |v: f32| (v * 65535.0) as u16;
         for a in actions {
+            if !matches!(a, Action::Scroll { .. }) {
+                self.moved = now;
+            }
             match a {
                 Action::Move(p) => self.viewer.pointer_move(q(p.x), q(p.y)),
                 Action::Button(b, down, p) => {
@@ -819,6 +899,11 @@ impl SessionView {
         self.focused = focused;
     }
 }
+
+/// Quanto a posição daqui vale mais que a contada pelo outro lado.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(350);
+/// Menor tamanho do cursor remoto na tela, em pontos.
+const MIN_CURSOR: f32 = 20.0;
 
 /// Seta clássica com contorno, visível sobre qualquer fundo.
 fn draw_cursor(p: &egui::Painter, at: Pos2) {

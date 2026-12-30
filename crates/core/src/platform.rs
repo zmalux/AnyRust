@@ -4,7 +4,7 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::Result;
 
-use crate::protocol::{HostInfo, Input, Quality};
+use crate::protocol::{Cursor, HostInfo, Input, Quality};
 
 /// Quadro H.264 pronto para enviar.
 pub struct EncodedFrame {
@@ -28,6 +28,18 @@ pub trait InputSink: Send {
     fn input(&mut self, event: &Input);
     /// Troca o monitor ao qual as coordenadas se referem.
     fn set_display(&mut self, _display: u8) {}
+    /// Aviso para quem controla, como uma entrada recusada pelo sistema.
+    fn take_notice(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// Cursor da tela compartilhada. É consultado muitas vezes por segundo.
+pub trait CursorSource: Send {
+    /// Posição no monitor, de 0 a 65535, ou `None` se estiver em outro.
+    fn position(&mut self, display: u8) -> Option<(u16, u16)>;
+    /// A aparência, só quando ela muda.
+    fn look(&mut self) -> Option<Cursor>;
 }
 
 pub trait HostPlatform: Send + Sync + 'static {
@@ -43,6 +55,10 @@ pub trait HostPlatform: Send + Sync + 'static {
         bitrate: u32,
     ) -> Result<Box<dyn VideoSource>>;
     fn open_input(&self, display: u8) -> Result<Box<dyn InputSink>>;
+    /// `None` se este aparelho não tem cursor.
+    fn open_cursor(&self) -> Option<Box<dyn CursorSource>> {
+        None
+    }
     fn clipboard_get(&self) -> Option<String> {
         None
     }

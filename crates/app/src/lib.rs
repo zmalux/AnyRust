@@ -18,6 +18,15 @@ pub fn run() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "warn,anyrust_core=info,anyrust_app=info".into()),
         )
         .init();
+    // Antes de proibir a abertura de programas. Uma pasta de dados própria é
+    // de quem testa, e a outra cópia não a receberia.
+    #[cfg(windows)]
+    if std::env::var_os("ANYRUST_DATA").is_none()
+        && settings::Settings::load(&settings::data_dir()).admin
+        && desktop::elevate()
+    {
+        return Ok(());
+    }
     for f in anyrust_core::harden::apply() {
         tracing::warn!("proteção não aplicada: {f}");
     }
