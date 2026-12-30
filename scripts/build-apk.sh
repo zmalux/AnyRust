@@ -2,7 +2,7 @@
 # Gera dist/AnyRust.apk.
 #
 # Precisa de: Rust, cargo-ndk, JDK 17+, e ANDROID_HOME com
-# platforms;android-34, build-tools;34.0.0 (ou mais novo) e um NDK.
+# platforms;android-34, build-tools;35.0.0 (ou mais novo) e um NDK.
 #
 # Assinatura: usa ANYRUST_KEYSTORE e ANYRUST_KEYSTORE_PASS se existirem. Sem
 # isso, cria uma chave de testes em ~/.android/debug.keystore.
@@ -27,6 +27,20 @@ for a in $ABIS; do targets+=(-t "$a"); done
 # API 26: a primeira com tudo o que usamos do MediaCodec e dos gestos.
 cargo ndk "${targets[@]}" -P 26 -o "$OUT/lib" build --release --lib -p anyrust-app
 
+# O OpenH264 é C++, e o Android não traz essa biblioteca: ela vai no APK.
+LLVM="$(ls -d "$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/*)"
+for a in $ABIS; do
+    case "$a" in
+        arm64-v8a) triple=aarch64-linux-android ;;
+        armeabi-v7a) triple=arm-linux-androideabi ;;
+        x86_64) triple=x86_64-linux-android ;;
+        x86) triple=i686-linux-android ;;
+        *) echo "ABI desconhecida: $a" >&2; exit 1 ;;
+    esac
+    "$LLVM/bin/llvm-strip" --strip-unneeded -o "$OUT/lib/$a/libc++_shared.so" \
+        "$LLVM/sysroot/usr/lib/$triple/libc++_shared.so"
+done
+
 "$TOOLS/aapt2" compile --dir android/res -o "$OUT/res.zip"
 "$TOOLS/aapt2" link -o "$OUT/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml \
     --min-sdk-version 26 --target-sdk-version 34 \
@@ -40,7 +54,7 @@ find "$OUT/classes" -name '*.class' >"$OUT/classlist"
 
 (cd "$OUT/dex" && zip -q ../base.apk classes.dex)
 # Sem compressão: o Android carrega a biblioteca direto do APK.
-(cd "$OUT" && find lib -name 'libanyrust_app.so' | zip -q -0 base.apk -@)
+(cd "$OUT" && find lib -name '*.so' | zip -q -0 base.apk -@)
 
 KS="${ANYRUST_KEYSTORE:-$HOME/.android/debug.keystore}"
 export KS_PASS="${ANYRUST_KEYSTORE_PASS:-android}"
