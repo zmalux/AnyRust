@@ -26,7 +26,7 @@ Feito para **Windows 10 e 11**, **Android 8 ou mais novo** e **Linux com X11**.
 |---|---|
 | Linux (X11) | Sessão completa entre duas telas: imagem, mouse, teclado com acentos |
 | Windows | Imagem, clique e teclado com acentos no Wine; falta testar em um Windows de verdade |
-| Android | Código do app compila; falta testar em um celular de verdade |
+| Android | Nos dois sentidos, no emulador com Android 11: imagem, toque, rolagem, teclado com acentos e botões; falta testar em um celular de verdade |
 
 ## Como usar
 

@@ -47,6 +47,7 @@ pub struct App {
     connect_error: Option<String>,
     show_settings: bool,
     keyboard_shown: bool,
+    immersive: bool,
 }
 
 impl App {
@@ -109,6 +110,7 @@ impl App {
             connect_error: None,
             show_settings: false,
             keyboard_shown: false,
+            immersive: false,
         })
     }
 
@@ -273,6 +275,14 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // O `Ui` raiz ocupa a tela toda, até por baixo do relógio e do teclado.
+        let edge = if self.session.is_some() { theme::CARD } else { theme::BG };
+        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, edge);
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(ctx.content_rect()));
+        if self.immersive != self.session.is_some() {
+            self.immersive = !self.immersive;
+            self.shell.immersive(self.immersive);
+        }
         self.guest_banner(ui);
         if let Some(s) = &mut self.session {
             let out = s.show(ui, &*self.shell);

@@ -88,7 +88,7 @@ impl App {
                             self.target = r.target.clone();
                         }
                         ui.label(muted(&r.target).small());
-                        if ui.small_button("Esquecer").clicked() {
+                        if ui.button("Esquecer").clicked() {
                             forget = Some(i);
                         }
                     });

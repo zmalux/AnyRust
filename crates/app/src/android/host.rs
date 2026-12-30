@@ -226,7 +226,13 @@ impl VideoSource for HardwareVideo {
                 _ => continue,
             };
             let (flags, pts) = (buf.info().flags(), buf.info().presentation_time_us());
-            let mut data = buf.buffer().to_vec();
+            // `buffer()` devolve a área inteira; o quadro ocupa só um pedaço.
+            let (at, len) = (buf.info().offset() as usize, buf.info().size() as usize);
+            let mut data = buf
+                .buffer()
+                .get(at..at + len)
+                .context("o codificador devolveu um tamanho inválido")?
+                .to_vec();
             self.codec.release_output_buffer(buf, false)?;
             if flags & FLAG_CONFIG != 0 {
                 self.config = data;

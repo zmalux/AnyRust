@@ -90,6 +90,16 @@ public final class MainActivity extends NativeActivity {
         });
     }
 
+    /** Durante a sessão, a tela é só da imagem. Deslizar da borda traz as barras de volta. */
+    @SuppressWarnings("deprecation") // funciona do Android 8 ao mais novo
+    void immersive(boolean on) {
+        runOnUiThread(() -> getWindow().getDecorView().setSystemUiVisibility(on
+                ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                : 0));
+    }
+
     void requestCapture() {
         runOnUiThread(() -> {
             MediaProjectionManager m =

@@ -51,7 +51,8 @@ fn repaint() {
 /// Executa `f` ligado à máquina virtual e transforma exceções Java em erros.
 fn java<R>(f: impl FnOnce(&mut JNIEnv<'_>) -> jni::errors::Result<R>) -> Result<R> {
     let vm = VM.get().ok_or_else(|| anyhow!("a JVM ainda não está pronta"))?;
-    let mut env = vm.attach_current_thread()?;
+    // Fica ligada até a thread acabar: ligar e desligar a cada chamada custa caro.
+    let mut env = vm.attach_current_thread_permanently()?;
     let r = env.with_local_frame(16, |env| {
         let r = f(env);
         if env.exception_check()? {
@@ -143,6 +144,9 @@ struct AndroidShell;
 impl Shell for AndroidShell {
     fn show_keyboard(&self, show: bool) {
         on_activity("keyboard", "(Z)V", &[show.into()]);
+    }
+    fn immersive(&self, on: bool) {
+        on_activity("immersive", "(Z)V", &[on.into()]);
     }
     fn take_typed(&self) -> Vec<Typed> {
         std::mem::take(&mut STATE.lock().unwrap().typed)

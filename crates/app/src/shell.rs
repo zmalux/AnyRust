@@ -18,6 +18,8 @@ pub struct Permissions {
 
 pub trait Shell: Send + Sync + 'static {
     fn show_keyboard(&self, _show: bool) {}
+    /// Esconde as barras do sistema durante a sessão.
+    fn immersive(&self, _on: bool) {}
     fn take_typed(&self) -> Vec<Typed> {
         Vec::new()
     }
