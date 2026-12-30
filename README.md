@@ -54,6 +54,12 @@ Na mesma rede, o ID basta: um aparelho acha o outro sozinho. Também dá para
 digitar o endereço IP. Para acessar pela internet, veja
 [Servidor](#servidor-para-acessar-de-fora).
 
+### Se o aparelho não for encontrado
+
+Confira o ID e se os dois estão no mesmo Wi-Fi. Uma VPN ligada em qualquer um deles
+pode bloquear a rede local. Na Mullvad, ligue **Compartilhamento de rede local** em
+**Configurações**, **Configurações de VPN**.
+
 ### Qual APK instalar
 
 | Arquivo | O celular controla outros | O celular mostra a tela | O celular é controlado |

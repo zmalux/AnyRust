@@ -539,7 +539,7 @@ impl Node {
                 }
                 Ok(Ok(_)) => {}
                 _ => {
-                    not_found = "Aparelho não encontrado na rede local, e não há servidor AnyRust conectado para procurar fora dela.";
+                    not_found = "Aparelho não encontrado na sua rede. Confira o ID, se o AnyRust está aberto do outro lado e se os dois estão no mesmo Wi-Fi. Uma VPN ligada, como a Mullvad, também pode bloquear a rede local.";
                 }
             }
         }
