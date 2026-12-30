@@ -525,6 +525,10 @@ async fn read_frame(mut s: RecvStream) -> Result<Received> {
     })
 }
 
+/// Quadros guardados à espera de um que falta. O emissor mantém bem menos que
+/// isso a caminho.
+const MAX_WAITING: usize = 256;
+
 fn decode_loop(
     me: &Viewer,
     conn: &Connection,
@@ -547,6 +551,12 @@ fn decode_loop(
         // Junta o que já chegou, para saber qual é o mais novo.
         while let Ok(f) = rx.try_recv() {
             waiting.insert(f.header.id, f);
+        }
+        if waiting.len() > MAX_WAITING {
+            // O outro lado pula quadros de propósito, ou algo se perdeu de vez.
+            me.set_notice("O vídeo chegou fora de ordem.".into());
+            conn.close(0u32.into(), b"video");
+            return;
         }
         while let Some(f) = waiting.remove(&next) {
             next += 1;

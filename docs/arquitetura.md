@@ -48,6 +48,15 @@ Controle, área de transferência e arquivos são conferidos no aparelho acessad
 cada mensagem. Mudar uma permissão no meio da sessão vale na hora e solta as teclas
 que estiverem apertadas.
 
+## Proteção do processo (`harden.rs`)
+
+Aplicada no começo do `main`, antes das threads:
+
+- **Windows:** `ProcessChildProcessPolicy` (sem processos filhos), sem pontos de
+  extensão antigos, sem imagens remotas, e DLLs só da pasta do sistema.
+- **Linux:** filtro seccomp que nega `execve` e `execveat`.
+- **Android:** vale o isolamento do próprio sistema. O app não executa comandos.
+
 ## Canais
 
 | Canal | Conteúdo | Por quê |

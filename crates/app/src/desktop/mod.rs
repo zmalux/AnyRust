@@ -66,7 +66,14 @@ impl HostPlatform for Desktop {
 
     fn download_dir(&self) -> Option<PathBuf> {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-        Some(PathBuf::from(home).join("Downloads").join("AnyRust"))
+        // Uma pasta só para isto. Se o programa morasse nela, uma DLL recebida
+        // seria carregada na próxima vez que ele abrisse.
+        Some(
+            PathBuf::from(home)
+                .join("Downloads")
+                .join("AnyRust")
+                .join("Recebidos"),
+        )
     }
 }
 

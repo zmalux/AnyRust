@@ -115,6 +115,15 @@ impl App {
     }
 
     fn security(&mut self, ui: &mut Ui) {
+        if self.guest.is_some() {
+            // Quem controla este aparelho não pode deixar uma porta aberta
+            // para voltar depois.
+            theme::card(ui, |ui| {
+                ui.heading("Bloqueado durante a sessão");
+                ui.label("Encerre a sessão para mudar a senha, as permissões e quem pode entrar.");
+            });
+            return;
+        }
         theme::card(ui, |ui| {
             ui.heading("Acesso a este aparelho");
             let s = &mut self.settings;
@@ -286,8 +295,10 @@ pub(super) fn perm_boxes(ui: &mut Ui, p: &mut Perms) -> bool {
 }
 
 /// Botões de ligar e desligar para a faixa de quem está sendo acessado.
-pub(super) fn perm_toggles(ui: &mut Ui, p: &mut Perms) -> bool {
-    let mut changed = false;
+/// O segundo valor diz que uma permissão não pôde ser devolvida.
+pub(super) fn perm_toggles(ui: &mut Ui, p: &mut Perms) -> (bool, bool) {
+    let guest_controls = p.control;
+    let (mut changed, mut refused) = (false, false);
     for (on, short, name) in [
         (&mut p.control, "Controle", "Mouse e teclado"),
         (&mut p.clipboard, "Copiar e colar", "Área de transferência"),
@@ -311,9 +322,15 @@ pub(super) fn perm_toggles(ui: &mut Ui, p: &mut Perms) -> bool {
             .on_hover_text(format!("{name}: {state}. Clique para mudar."))
             .clicked()
         {
-            *on = !*on;
-            changed = true;
+            // Com o controle liberado, o clique pode ser de quem está de fora:
+            // só vale para tirar permissão.
+            if *on || !guest_controls {
+                *on = !*on;
+                changed = true;
+            } else {
+                refused = true;
+            }
         }
     }
-    changed
+    (changed, refused)
 }

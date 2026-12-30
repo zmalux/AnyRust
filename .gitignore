@@ -2,3 +2,13 @@
 /dist
 *.apk
 *.idsig
+
+# Chaves e dados locais nunca entram no repositório.
+*.jks
+*.keystore
+*.key
+*.pem
+*.p12
+.env*
+identity.bin
+settings.json

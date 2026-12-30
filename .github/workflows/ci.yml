@@ -5,6 +5,8 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  schedule:
+    - cron: "0 9 * * 1"
 
 permissions:
   contents: read
@@ -13,10 +15,20 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - run: sudo apt-get update && sudo apt-get install -y nasm libxkbcommon-dev
       - run: rustup toolchain install stable --profile minimal --component clippy
       - uses: Swatinem/rust-cache@v2
@@ -32,10 +44,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y nasm libxkbcommon-dev
       - run: rustup toolchain install stable --profile minimal
       - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --lib
       - run: cargo build --release -p anyrust-app -p anyrust-server
       - uses: actions/upload-artifact@v4
         with:
@@ -48,6 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { persist-credentials: false }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - run: rustup toolchain install stable --profile minimal

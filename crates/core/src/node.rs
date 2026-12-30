@@ -101,6 +101,8 @@ type Pending = HashMap<DeviceId, Vec<oneshot::Sender<FromServer>>>;
 pub(crate) struct Shared {
     pub platform: Arc<dyn HostPlatform>,
     pub throttle: Mutex<Throttle>,
+    /// Arquivos chegando ao mesmo tempo.
+    pub files: tokio::sync::Semaphore,
     events: Box<dyn Fn(NodeEvent) + Send + Sync>,
     password: Mutex<String>,
     name: Mutex<String>,
@@ -308,6 +310,7 @@ impl Node {
         let (server_tx, server_rx) = mpsc::unbounded_channel();
         let node = Arc::new(Self {
             shared: Arc::new(Shared {
+                files: tokio::sync::Semaphore::new(4),
                 platform,
                 throttle: Mutex::default(),
                 events: Box::new(events),
@@ -650,10 +653,20 @@ async fn first(mut set: JoinSet<Result<Path>>, none: &str) -> Result<Path> {
     Err(anyhow!("{none}"))
 }
 
+/// Conexões recebidas ao mesmo tempo, contando as que ainda se apresentam.
+const MAX_CONNECTIONS: usize = 64;
+
 async fn accept_loop(shared: Arc<Shared>, ep: Endpoint) {
+    // Quem ainda não provou nada não pode ocupar memória sem limite.
+    let room = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     while let Some(inc) = ep.accept().await {
+        let Ok(slot) = room.clone().try_acquire_owned() else {
+            inc.refuse();
+            continue;
+        };
         let shared = shared.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let r = async { host::handle(shared, inc.await?).await };
             if let Err(e) = r.await {
                 debug!("conexão recebida terminou: {e:#}");

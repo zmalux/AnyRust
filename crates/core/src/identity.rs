@@ -91,7 +91,13 @@ impl Identity {
     pub fn load_or_create(path: &Path) -> Result<Self> {
         match std::fs::read(path) {
             Ok(bytes) => {
-                let s: Stored = postcard::from_bytes(&bytes).with_context(|| {
+                let plain = crate::secret::open(&bytes)
+                    .with_context(|| format!("não foi possível abrir {}", path.display()))?;
+                if !crate::secret::is_sealed(&bytes) {
+                    // Gravado por uma versão que ainda não cifrava.
+                    write_private(path, &crate::secret::seal(&plain)?)?;
+                }
+                let s: Stored = postcard::from_bytes(&plain).with_context(|| {
                     format!("o arquivo de identidade {} está corrompido", path.display())
                 })?;
                 Ok(Self {
@@ -105,7 +111,7 @@ impl Identity {
                     cert: id.cert.to_vec(),
                     key: id.key.clone(),
                 })?;
-                write_private(path, &bytes)
+                write_private(path, &crate::secret::seal(&bytes)?)
                     .with_context(|| format!("não foi possível gravar {}", path.display()))?;
                 Ok(id)
             }

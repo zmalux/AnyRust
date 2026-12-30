@@ -636,6 +636,10 @@ async fn receive_file(shared: &Shared, mut s: RecvStream) -> Result<PathBuf> {
     if !shared.perms().files {
         bail!("o envio de arquivos não foi liberado");
     }
+    let _slot = shared
+        .files
+        .try_acquire()
+        .context("já há arquivos demais chegando")?;
     let h: FileHeader = wire::recv(&mut s, wire::MAX_PREAUTH).await?;
     let dir = shared
         .platform
@@ -647,6 +651,9 @@ async fn receive_file(shared: &Shared, mut s: RecvStream) -> Result<PathBuf> {
         let mut f = tokio::fs::File::create(&part).await?;
         let mut left = h.size;
         while left > 0 {
+            if !shared.perms().files {
+                bail!("o envio de arquivos foi bloqueado");
+            }
             let Some(c) = s.read_chunk(256 * 1024, true).await? else {
                 bail!("o envio foi interrompido");
             };
@@ -657,6 +664,7 @@ async fn receive_file(shared: &Shared, mut s: RecvStream) -> Result<PathBuf> {
         }
         f.sync_all().await?;
         drop(f);
+        mark_from_internet(&part);
         let dest = free_path(&dir, &safe_file_name(&h.name));
         tokio::fs::rename(&part, &dest).await?;
         Ok(dest)
@@ -668,13 +676,29 @@ async fn receive_file(shared: &Shared, mut s: RecvStream) -> Result<PathBuf> {
     r
 }
 
+/// Marca o arquivo como baixado, para o Windows avisar antes de abri-lo.
+fn mark_from_internet(p: &Path) {
+    if cfg!(windows) {
+        let mut stream = p.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        if let Err(e) = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+            debug!("sem marca de origem: {e}");
+        }
+    }
+}
+
+/// Caracteres que mudam a direção do texto e fazem `exe` parecer `jpg`.
+fn is_bidi(c: char) -> bool {
+    matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Tira qualquer caminho do nome recebido e o que o Windows não aceita.
 fn safe_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let s: String = base
         .chars()
         .map(|c| {
-            if c.is_control() || r#"<>:"|?*"#.contains(c) {
+            if c.is_control() || is_bidi(c) || r#"<>:"|?*"#.contains(c) {
                 '_'
             } else {
                 c
@@ -725,6 +749,7 @@ mod tests {
             ("..", "arquivo_"),
             ("CON.txt", "arquivo_CON.txt"),
             ("com1", "arquivo_com1"),
+            ("foto\u{202e}gpj.exe", "foto_gpj.exe"),
             ("férias 2026.jpg", "férias 2026.jpg"),
         ] {
             assert_eq!(safe_file_name(bad), good, "{bad}");

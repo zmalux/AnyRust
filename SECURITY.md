@@ -1,0 +1,38 @@
+# Segurança
+
+## Avisar de uma falha
+
+Use **Security**, **Report a vulnerability**, neste repositório. O aviso fica
+privado até a correção. Não abra uma issue pública com os detalhes.
+
+## O que o AnyRust defende
+
+| Ameaça | Defesa |
+|---|---|
+| Entrar sem autorização | Alguém aceita na tela, ou senha por SPAKE2. Cinco erros pausam as tentativas |
+| Espionar ou alterar a conexão | TLS 1.3 dos dois lados. A senha confirma que não há intermediário |
+| Terminal remoto (reverse shell) | O protocolo não tem comando para executar nada, e o processo se proíbe de abrir programas |
+| Plantar uma DLL ou um executável | Pasta só para recebidos, nome limpo, marca de origem no Windows, DLLs buscadas só no sistema |
+| Mensagens feitas para travar ou estourar memória | Tamanho máximo em cada mensagem, limite de conexões, arquivos e quadros, e contas que não estouram em silêncio |
+| Deixar acesso para depois | Segurança travada durante a sessão. Trocar a senha cancela as entradas automáticas |
+| Copiar a pasta de dados para outro PC | No Windows, senha e chave cifradas pela DPAPI |
+
+## O que ele não defende
+
+- **Quem recebeu o controle.** Mouse e teclado liberados permitem abrir programas,
+  como se a pessoa estivesse sentada ali. Para mostrar sem esse risco, desmarque o
+  controle ao aceitar.
+- **Um aparelho já invadido.** Um programa malicioso na mesma conta lê o que você lê.
+- **Primeira conexão sem senha.** O ID tem cerca de 33 bits, e alguém com recursos
+  conseguiria gerar um igual. Use senha se isso importar para você.
+- **Engenharia reversa.** O código é aberto, e qualquer executável pode ser estudado.
+  Por isso a segurança não depende de segredo no programa: não há chave, senha nem
+  endereço escondido nele. Os binários saem sem símbolos, mas não usam packer nem
+  ofuscação, que não impediriam a análise e fariam antivírus desconfiarem do app.
+
+## Verificar
+
+- `cargo test --workspace` inclui um teste que tenta abrir um terminal de dentro do
+  processo protegido e exige que falhe.
+- A CI procura falhas conhecidas nas dependências (RustSec) a cada envio e toda
+  semana.

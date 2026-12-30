@@ -1,0 +1,9 @@
+# Windows com o compilador da Microsoft: Control Flow Guard, bibliotecas só da
+# pasta do sistema já na carga, e sem depender do Visual C++ Redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    "-Ccontrol-flow-guard",
+    "-Ctarget-feature=+crt-static",
+    "-Clink-arg=/DEPENDENTLOADFLAG:0x800",
+    "-Clink-arg=/CETCOMPAT",
+]

@@ -18,6 +18,9 @@ pub fn run() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "warn,anyrust_core=info,anyrust_app=info".into()),
         )
         .init();
+    for f in anyrust_core::harden::apply() {
+        tracing::warn!("proteção não aplicada: {f}");
+    }
     let icon = image::load_from_memory(include_bytes!("../assets/icon-256.png"))?.into_rgba8();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

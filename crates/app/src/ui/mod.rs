@@ -485,6 +485,7 @@ impl App {
     }
 
     fn guest_banner(&mut self, ui: &mut egui::Ui) {
+        let mut refused = false;
         let Some((name, perms)) = &mut self.guest else {
             return;
         };
@@ -503,7 +504,9 @@ impl App {
                             .color(theme::ON_RUST)
                             .strong(),
                     );
-                    if settings_page::perm_toggles(ui, perms) {
+                    let (changed, no) = settings_page::perm_toggles(ui, perms);
+                    refused = no;
+                    if changed {
                         self.node.set_perms(*perms);
                     }
                     let stop = egui::Button::new(RichText::new("Encerrar").color(theme::TEXT))
@@ -513,6 +516,9 @@ impl App {
                     }
                 });
             });
+        if refused {
+            self.notify("Para liberar de novo, bloqueie o Controle antes.");
+        }
     }
 
     /// A aba aberta, se nela a imagem remota estiver na tela.

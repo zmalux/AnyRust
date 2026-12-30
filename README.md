@@ -128,8 +128,18 @@ cargo run --release -p anyrust-core --example latency -- 10 2   # ida em ms, per
 - A entrada automática vale para o certificado do aparelho, não para o ID. Trocar
   a senha cancela todas.
 
-A senha, se você criar uma, fica guardada no próprio aparelho, em um arquivo
-da sua conta de usuário. Os detalhes estão em [docs/arquitetura.md](docs/arquitetura.md).
+- O AnyRust não tem terminal remoto e não abre os arquivos que recebe. No Windows e
+  no Linux ele ainda pede ao sistema para ser proibido de iniciar qualquer outro
+  programa, o que atrapalha até quem explore uma falha nele.
+- Arquivos recebidos vão para `Downloads/AnyRust/Recebidos`, com nome limpo e a
+  marca de "veio da internet" no Windows.
+- Durante uma sessão, a tela de segurança fica travada, e permissões só podem ser
+  devolvidas com o controle bloqueado. Quem controla não deixa porta aberta.
+- No Windows, a senha e a chave do aparelho ficam cifradas com a conta do usuário.
+
+Quem recebe o **controle** do mouse e do teclado pode fazer o que você faria,
+inclusive abrir programas. Só aceite quem você conhece. Os limites e como avisar de
+uma falha estão em [SECURITY.md](SECURITY.md).
 
 > Use só em aparelhos seus ou com autorização do dono. Desconfie de quem ligar
 > pedindo seu ID ou mandando aceitar uma conexão.

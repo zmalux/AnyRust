@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/server", "crates/app"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 
@@ -21,6 +21,8 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
+# Uma conta que estoura encerra a tarefa em vez de seguir com o valor errado.
+overflow-checks = true
 
 # Codec e conversão de cor ficam lentos demais sem otimização.
 [profile.dev.package."*"]

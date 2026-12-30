@@ -14,6 +14,7 @@ pub struct Settings {
     pub name: String,
     pub server: String,
     /// Para entrar sem ninguém por perto. Vazia: só entra quem for aceito.
+    #[serde(with = "sealed")]
     pub fixed_password: String,
     pub sharing: bool,
     /// Pergunta mesmo a quem sabe a senha.
@@ -52,6 +53,43 @@ pub struct Recent {
     /// Nome dado por quem usa este aparelho.
     #[serde(default)]
     pub alias: String,
+}
+
+/// A senha vai para o arquivo cifrada, quando o sistema permite.
+mod sealed {
+    use anyrust_core::secret;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    const PREFIX: &str = "cifrada:";
+
+    pub fn serialize<S: Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
+        if v.is_empty() || !cfg!(windows) {
+            return s.serialize_str(v);
+        }
+        let c = secret::seal(v.as_bytes()).map_err(serde::ser::Error::custom)?;
+        let hex: String = c.iter().map(|b| format!("{b:02x}")).collect();
+        s.serialize_str(&format!("{PREFIX}{hex}"))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+        let v = String::deserialize(d)?;
+        let Some(hex) = v.strip_prefix(PREFIX) else {
+            return Ok(v);
+        };
+        let plain = || -> Option<String> {
+            let c: Option<Vec<u8>> = hex
+                .as_bytes()
+                .chunks(2)
+                .map(|b| u8::from_str_radix(std::str::from_utf8(b).ok()?, 16).ok())
+                .collect();
+            String::from_utf8(secret::open(&c?).ok()?).ok()
+        };
+        // Copiada de outra conta: sem senha, só entra quem for aceito.
+        Ok(plain().unwrap_or_else(|| {
+            tracing::warn!("a senha guardada é de outra conta e foi descartada");
+            String::new()
+        }))
+    }
 }
 
 impl Recent {
@@ -185,6 +223,21 @@ mod tests {
         assert_eq!(s.recents.len(), 25);
         assert_eq!(s.recents[0].title(), "PC da sala");
         assert!(s.recents[0].favorite);
+    }
+
+    #[test]
+    fn the_password_survives_a_save() {
+        let s = Settings {
+            fixed_password: "uma senha boa".into(),
+            ..Settings::default()
+        };
+        let j = serde_json::to_string(&s).unwrap();
+        assert_eq!(j.contains("uma senha boa"), !cfg!(windows));
+        let back: Settings = serde_json::from_str(&j).unwrap();
+        assert_eq!(back.fixed_password, "uma senha boa");
+        let broken = r#"{"fixed_password":"cifrada:zz"}"#;
+        let s: Settings = serde_json::from_str(broken).unwrap();
+        assert_eq!(s.fixed_password, "");
     }
 
     #[test]

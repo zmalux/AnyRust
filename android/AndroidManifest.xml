@@ -14,6 +14,7 @@
 
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:extractNativeLibs="false"
         android:icon="@mipmap/icon"
         android:label="AnyRust"

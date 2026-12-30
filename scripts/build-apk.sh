@@ -26,6 +26,9 @@ OUT=target/apk
 rm -rf "$OUT"
 mkdir -p "$OUT"/{classes,dex,gen,lib} dist
 
+# Tira do binário os caminhos desta máquina.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/anyrust"
+
 targets=()
 for a in $ABIS; do targets+=(-t "$a"); done
 # API 26: a primeira com tudo o que usamos do MediaCodec e dos gestos.

@@ -8,14 +8,21 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use anyrust_core::{Identity, protocol::SERVER_PORT, rendezvous::Server};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,quinn=warn".into()),
         )
         .init();
+    // Antes das threads, para valer em todas.
+    for f in anyrust_core::harden::apply() {
+        tracing::warn!("proteção não aplicada: {f}");
+    }
+    tokio::runtime::Runtime::new()?.block_on(run())
+}
+
+async fn run() -> Result<()> {
     let port = match std::env::args().nth(1).as_deref() {
         None => SERVER_PORT,
         Some("-h" | "--help") => {
