@@ -87,6 +87,7 @@ pub(crate) struct Shared {
     pub throttle: Mutex<Throttle>,
     events: Box<dyn Fn(NodeEvent) + Send + Sync>,
     password: Mutex<String>,
+    name: Mutex<String>,
     sharing: AtomicBool,
     ask_approval: AtomicBool,
     session: Mutex<Option<(DeviceId, Connection)>>,
@@ -108,11 +109,20 @@ impl Drop for Slot {
 }
 
 impl Shared {
+    pub fn info(&self) -> HostInfo {
+        HostInfo {
+            name: self.name(),
+            ..self.platform.info()
+        }
+    }
     pub fn emit(&self, e: NodeEvent) {
         (self.events)(e);
     }
     pub fn password(&self) -> String {
         self.password.lock().unwrap().clone()
+    }
+    pub fn name(&self) -> String {
+        self.name.lock().unwrap().clone()
     }
     pub fn sharing(&self) -> bool {
         self.sharing.load(Ordering::Relaxed)
@@ -142,7 +152,6 @@ impl Shared {
 pub struct Node {
     shared: Arc<Shared>,
     identity: Identity,
-    name: String,
     endpoint: Endpoint,
     client: ClientConfig,
     port: u16,
@@ -188,13 +197,13 @@ impl Node {
                 throttle: Mutex::default(),
                 events: Box::new(events),
                 password: Mutex::new(cfg.password),
+                name: Mutex::new(cfg.name),
                 sharing: cfg.sharing.into(),
                 ask_approval: cfg.ask_approval.into(),
                 session: Mutex::new(None),
             }),
             client: net::client_config(&cfg.identity, ALPN_PEER)?,
             identity: cfg.identity,
-            name: cfg.name,
             endpoint: endpoint.clone(),
             port,
             relay_ip: Mutex::new(None),
@@ -227,6 +236,11 @@ impl Node {
 
     pub fn set_password(&self, p: String) {
         *self.shared.password.lock().unwrap() = p;
+    }
+
+    /// Nome mostrado do outro lado nas próximas conexões.
+    pub fn set_name(&self, n: String) {
+        *self.shared.name.lock().unwrap() = n;
     }
 
     pub fn set_sharing(&self, on: bool) {
@@ -283,7 +297,7 @@ impl Node {
                 _ = v.stopped() => return "Sessão encerrada.".into(),
             };
             let r = match r {
-                Ok(p) => v.run(p.conn, p.relayed, &self.name, password).await,
+                Ok(p) => v.run(p.conn, p.relayed, &self.shared.name(), password).await,
                 Err(e) => Err(e),
             };
             if matches!(v.phase(), Phase::Active) {

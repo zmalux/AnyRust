@@ -191,6 +191,9 @@ pub enum Input {
     Key { key: Key, down: bool },
     /// Texto pronto, com acentos. Não depende do layout do teclado remoto.
     Text(String),
+    /// Cola este texto. Vai junto com a entrada para não chegar antes nem
+    /// depois das teclas vizinhas.
+    Paste(String),
     /// Solta tudo que ficou pressionado (perda de foco, por exemplo).
     ReleaseAll,
     Nav(Nav),

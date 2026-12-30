@@ -102,7 +102,7 @@ pub(crate) async fn handle(shared: Arc<Shared>, conn: Connection) -> Result<()> 
         wire::send(&mut tx, &AuthReply::Denied(Denied::Busy)).await?;
         return refuse(&conn, tx).await;
     };
-    let info = shared.platform.info();
+    let info = shared.info();
     let mac = key.proof(Role::Host, &binding);
     wire::send(&mut tx, &AuthReply::Accepted { mac, info }).await?;
     shared.emit(NodeEvent::SessionStarted {
@@ -280,10 +280,10 @@ async fn session(
         Ok::<_, anyhow::Error>(())
     };
     let watch = async {
-        let mut last = platform.info();
+        let mut last = shared.info();
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let info = platform.info();
+            let info = shared.info();
             if info.displays != last.displays || info.can_control != last.can_control {
                 let _ = out_tx.send(ToViewer::Info(info.clone()));
                 last = info;
@@ -430,6 +430,9 @@ fn input_loop(
                     && newer(seq, last)
                 {
                     last = seq;
+                }
+                if let Input::Paste(t) = &e {
+                    platform.clipboard_set(t);
                 }
                 sink.input(&e);
             }
