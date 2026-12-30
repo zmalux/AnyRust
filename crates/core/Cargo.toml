@@ -1,0 +1,27 @@
+[package]
+name = "anyrust-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+serde.workspace = true
+rand.workspace = true
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+postcard = { version = "1", features = ["use-std"] }
+spake2 = "0.4"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2"
+openh264 = "0.9"
+openh264-sys2 = "0.9"
+yuv = "0.8"
+fast_image_resize = "5"
+if-addrs = "0.13"
+socket2 = "0.6"
+bytes = "1"

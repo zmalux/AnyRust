@@ -1,0 +1,267 @@
+//! Mensagens trocadas entre os dois aparelhos.
+
+use serde::{Deserialize, Serialize};
+
+pub const VERSION: u16 = 1;
+pub const ALPN_PEER: &[u8] = b"anyrust-peer/1";
+/// Usado só para abrir passagem no NAT; o aperto de mão falha de propósito.
+pub const ALPN_PUNCH: &[u8] = b"anyrust-punch/1";
+pub const ALPN_SERVER: &[u8] = b"anyrust-rdv/1";
+/// Porta UDP padrão para conexão direta por IP.
+pub const DEFAULT_PORT: u16 = 21700;
+pub const DISCOVERY_PORT: u16 = 21701;
+/// Porta UDP padrão do servidor. O relay usa a porta seguinte.
+pub const SERVER_PORT: u16 = 21710;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Platform {
+    Windows,
+    Linux,
+    MacOs,
+    Android,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "android") {
+            Self::Android
+        } else if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Linux
+        }
+    }
+
+    pub fn is_phone(self) -> bool {
+        self == Self::Android
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Display {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HostInfo {
+    pub name: String,
+    pub platform: Platform,
+    pub displays: Vec<Display>,
+    /// Falso quando o aparelho só permite ver (ex.: acessibilidade desligada).
+    pub can_control: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Quality {
+    /// Menor atraso: até 720p, 60 quadros.
+    Fast,
+    /// Até 1080p.
+    #[default]
+    Balanced,
+    /// Resolução original.
+    Sharp,
+}
+
+impl Quality {
+    pub fn max_side(self) -> u32 {
+        match self {
+            Self::Fast => 1280,
+            Self::Balanced => 1920,
+            Self::Sharp => 3840,
+        }
+    }
+
+    pub fn max_bitrate(self) -> u32 {
+        match self {
+            Self::Fast => 6_000_000,
+            Self::Balanced => 16_000_000,
+            Self::Sharp => 40_000_000,
+        }
+    }
+}
+
+// ---- Aperto de mão, no stream de controle ----
+
+#[derive(Serialize, Deserialize)]
+pub struct Hello {
+    pub version: u16,
+    pub name: String,
+    pub platform: Platform,
+    pub pake: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum HelloReply {
+    Challenge { pake: Vec<u8> },
+    Denied(Denied),
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Proof {
+    pub mac: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum AuthReply {
+    /// A senha está certa e a pessoa do outro lado precisa aceitar.
+    WaitingApproval,
+    Accepted { mac: Vec<u8>, info: HostInfo },
+    Denied(Denied),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Denied {
+    WrongPassword,
+    TooManyAttempts { wait_secs: u32 },
+    Rejected,
+    Busy,
+    Version { host: u16 },
+    NotSharing,
+}
+
+impl std::fmt::Display for Denied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongPassword => f.write_str("Senha incorreta."),
+            Self::TooManyAttempts { wait_secs } => write!(
+                f,
+                "Muitas tentativas erradas. Tente de novo em {wait_secs} segundos."
+            ),
+            Self::Rejected => f.write_str("A pessoa do outro lado recusou a conexão."),
+            Self::Busy => f.write_str("Esse aparelho já está em outra sessão."),
+            Self::Version { host } => write!(
+                f,
+                "As versões do AnyRust são diferentes (a sua fala o protocolo {VERSION}, a outra o {host}). Atualize os dois aparelhos."
+            ),
+            Self::NotSharing => {
+                f.write_str("Esse aparelho não está compartilhando a tela agora.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Denied {}
+
+// ---- Sessão ----
+
+/// Controle, de quem vê para quem compartilha.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ToHost {
+    Quality(Quality),
+    Display(u8),
+    Keyframe,
+    Clipboard(String),
+    Bye,
+}
+
+/// Controle, de quem compartilha para quem vê.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ToViewer {
+    Info(HostInfo),
+    Clipboard(String),
+    Notice(String),
+    Bye(String),
+}
+
+/// Pacotes avulsos, sem retransmissão. Só o mais novo interessa.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum Datagram {
+    Move { seq: u32, x: u16, y: u16 },
+    /// Último quadro já decodificado e pronto para a tela.
+    Ack { frame: u64 },
+}
+
+/// Coordenadas vão de 0 a 65535 na tela inteira, então não dependem da
+/// resolução do vídeo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Input {
+    Button {
+        seq: u32,
+        button: Button,
+        down: bool,
+        x: u16,
+        y: u16,
+    },
+    /// Em pontos de rolagem; 120 equivale a um clique da roda.
+    Scroll { dx: i32, dy: i32 },
+    Key { key: Key, down: bool },
+    /// Texto pronto, com acentos. Não depende do layout do teclado remoto.
+    Text(String),
+    /// Solta tudo que ficou pressionado (perda de foco, por exemplo).
+    ReleaseAll,
+    Nav(Nav),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+/// Botões do Android.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Nav {
+    Back,
+    Home,
+    Recents,
+    Notifications,
+    Lock,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Key {
+    /// Letra, número ou símbolo usado em atalhos, como o C de Ctrl+C.
+    Char(char),
+    F(u8),
+    Enter,
+    Escape,
+    Backspace,
+    Tab,
+    Space,
+    Delete,
+    Insert,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Up,
+    Down,
+    Left,
+    Right,
+    Ctrl,
+    Shift,
+    Alt,
+    Meta,
+    CapsLock,
+    PrintScreen,
+}
+
+/// Primeiro byte de cada stream unidirecional.
+pub const STREAM_VIDEO: u8 = 1;
+pub const STREAM_FILE: u8 = 2;
+pub const STREAM_INPUT: u8 = 3;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FrameHeader {
+    pub id: u64,
+    pub keyframe: bool,
+    pub width: u16,
+    pub height: u16,
+    /// Tempo gasto entre capturar e terminar de codificar.
+    pub encode_us: u32,
+    pub len: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FileHeader {
+    pub name: String,
+    pub size: u64,
+}
+
+/// Limite de um quadro comprimido.
+pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
