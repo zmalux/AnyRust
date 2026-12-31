@@ -14,6 +14,10 @@
   <img src="docs/sessao.png" width="820" alt="Um computador controlando outro pelo AnyRust, com o atraso da imagem na barra de cima">
 </p>
 
+<p align="center">
+  <a href="https://github.com/zmalux/AnyRust/releases/latest"><b>Baixar para Windows e Android</b></a>
+</p>
+
 ## O que ele faz
 
 | De | Para | Como fica |
@@ -30,6 +34,25 @@ Feito para **Windows 10 e 11**, **Android 8 ou mais novo** e **Linux com X11**.
 | Linux (X11) | Sessão completa entre duas telas: imagem, mouse, teclado, pedido, senha, permissões |
 | Windows | Imagem e controle em um PC real, a partir de um celular Android. Abrir como administrador, da 0.4, ainda não |
 | Android | Controlando um PC, em um celular real. Sendo controlado, só no emulador com Android 11 |
+
+## Instalar
+
+Os arquivos estão em [Releases](https://github.com/zmalux/AnyRust/releases/latest).
+
+| Arquivo | Para quê |
+|---|---|
+| `AnyRust-Instalador.exe` | Windows, com atalhos, desinstalador e liberação no firewall |
+| `AnyRust.exe` | Windows, sem instalar |
+| `AnyRust.apk` e `AnyRust-controle-total.apk` | Android. Veja [qual escolher](#qual-apk-instalar) |
+
+Os arquivos não têm assinatura digital paga, então o Windows pode avisar que o autor é
+desconhecido. Para conferir se o download é o mesmo daqui, compare com `SHA256SUMS.txt`.
+
+### Abrir junto com o Windows
+
+Em **Configurações**, **Geral e conexão**, marque **Abrir o AnyRust junto com o Windows**.
+Ele abre minimizado quando você entra na sua conta. Instalado, ele já abre como
+administrador, sem perguntar. Sem instalar, abre sem essa permissão.
 
 ## Como usar
 
@@ -199,6 +222,7 @@ docker run -d --restart unless-stopped -p 21710-21711:21710-21711/udp -v anyrust
 cargo build --release -p anyrust-app       # aplicativo de computador
 cargo build --release -p anyrust-server    # servidor
 cargo test --workspace
+scripts/build-installer.sh target/release/anyrust.exe   # instalador, com o NSIS
 ```
 
 É preciso Rust 1.95 ou mais novo e um compilador C++. No Linux, instale também
@@ -209,6 +233,7 @@ cargo test --workspace
 crates/core      protocolo, rede, criptografia, vídeo e gestos
 crates/app       interface (egui) e a parte de cada sistema
 crates/server    ponto de encontro e relay
+installer        instalador para Windows (NSIS)
 android          manifesto e a camada fina em Java que o Android exige
 ```
 
@@ -216,7 +241,6 @@ android          manifesto e a camada fina em Java que o Android exige
 
 - Som, gravação da sessão e chat
 - Compartilhar a tela de Linux com Wayland, e versões para macOS e iPhone
-- Formato do cursor remoto (a seta não vira mãozinha nem barra de texto)
 - Codificação de vídeo pela placa de vídeo no computador; hoje é pelo processador
 - Controlar janelas abertas como administrador no Windows, a menos que o AnyRust
   também seja aberto como administrador

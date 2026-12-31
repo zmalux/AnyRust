@@ -26,6 +26,10 @@ privado até a correção. Não abra uma issue pública com os detalhes.
   sem ela o sistema recusa cliques em janelas de administrador. Com ela, quem recebeu o
   controle também mexe nessas janelas. Para evitar, recuse o pedido ou desligue a opção
   em **Configurações**, **Geral e conexão**.
+- **Abrir junto com o Windows como administrador.** Só a cópia instalada faz isso, por
+  uma tarefa agendada. Ela fica em Arquivos de Programas, onde outro programa da sua
+  conta não consegue trocar o executável para ganhar a permissão. A cópia avulsa abre
+  sem ser administrador. Durante uma sessão, essa opção fica travada.
 - **Quem sabe o seu ID, pela internet.** O endereço usado para achar o aparelho é
   calculado do ID. Quem sabe o ID consegue ver o IP do aparelho e atrapalhar que ele
   seja achado, anunciando-se no lugar dele. Não consegue se passar por ele nem ver a

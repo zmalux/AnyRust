@@ -12,6 +12,8 @@ use anyrust_core::{
 
 mod cursor;
 #[cfg(windows)]
+pub mod startup;
+#[cfg(windows)]
 pub use sys::{elevate, is_elevated, pick_files};
 
 #[cfg(all(unix, not(target_os = "android")))]

@@ -72,6 +72,8 @@ pub struct App {
     server: ServerStatus,
     internet: InternetStatus,
     server_draft: String,
+    #[cfg(windows)]
+    startup: Option<crate::desktop::startup::Startup>,
     password_draft: String,
     approval: Option<Request>,
     /// Quem está vendo este aparelho agora, e o que pode fazer.
@@ -182,6 +184,8 @@ impl App {
             server: ServerStatus::Off,
             internet: InternetStatus::Off,
             server_draft: settings.server.clone(),
+            #[cfg(windows)]
+            startup: None,
             password_draft: settings.fixed_password.clone(),
             saved: settings.clone(),
             settings,

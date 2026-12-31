@@ -18,10 +18,30 @@ pub fn run() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "warn,anyrust_core=info,anyrust_app=info".into()),
         )
         .init();
+    #[cfg(windows)]
+    let at_login = std::env::args().any(|a| a == desktop::startup::AT_LOGIN);
+    #[cfg(windows)]
+    {
+        // Para o desinstalador e para quem instala por script.
+        for (arg, on) in [("--ligar-inicio", true), ("--desligar-inicio", false)] {
+            if std::env::args().any(|a| a == arg) {
+                // Sem janela de erro, que travaria uma instalação silenciosa.
+                if let Err(e) = desktop::startup::set(on) {
+                    eprintln!("{e:#}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+        }
+        if std::env::var_os("ANYRUST_DATA").is_none() && desktop::startup::show_running() {
+            return Ok(());
+        }
+    }
     // Antes de proibir a abertura de programas. Uma pasta de dados própria é
     // de quem testa, e a outra cópia não a receberia.
     #[cfg(windows)]
     if std::env::var_os("ANYRUST_DATA").is_none()
+        && !at_login
         && settings::Settings::load(&settings::data_dir()).admin
         && desktop::elevate()
     {
@@ -50,7 +70,23 @@ pub fn run() -> anyhow::Result<()> {
     eframe::run_native(
         "AnyRust",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
+            #[cfg(windows)]
+            {
+                use eframe::egui::ViewportCommand;
+                if at_login {
+                    cc.egui_ctx
+                        .send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+                if std::env::var_os("ANYRUST_DATA").is_none() {
+                    let ctx = cc.egui_ctx.clone();
+                    desktop::startup::on_show(move || {
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        ctx.request_repaint();
+                    });
+                }
+            }
             let app = ui::App::new(
                 cc,
                 Arc::new(desktop::Desktop),

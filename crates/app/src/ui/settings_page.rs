@@ -128,6 +128,8 @@ impl App {
             ui.label(RichText::new(text).color(color));
         });
         #[cfg(windows)]
+        self.startup_card(ui);
+        #[cfg(windows)]
         theme::card(ui, |ui| {
             ui.heading("Janelas de administrador");
             ui.checkbox(
@@ -147,6 +149,36 @@ impl App {
             ))
             .small(),
         );
+    }
+
+    #[cfg(windows)]
+    fn startup_card(&mut self, ui: &mut Ui) {
+        use crate::desktop::startup::{self, Startup};
+        theme::card(ui, |ui| {
+            ui.heading("Início do Windows");
+            let now = *self.startup.get_or_insert_with(startup::state);
+            let mut on = now != Startup::Off;
+            // Quem está controlando não deixa o acesso ligado para depois.
+            let free = self.guest.is_none();
+            let text = "Abrir o AnyRust junto com o Windows";
+            if ui
+                .add_enabled(free, egui::Checkbox::new(&mut on, text))
+                .changed()
+            {
+                if let Err(e) = startup::set(on) {
+                    self.notify(&format!("Não foi possível mudar: {e:#}"));
+                }
+                self.startup = None;
+            }
+            ui.label(muted(
+                "Ele abre minimizado quando você entra na sua conta, pronto para receber conexões.",
+            ));
+            if !free {
+                ui.label(muted("Travado durante a sessão."));
+            } else if now == Startup::Plain && self.settings.admin {
+                ui.label(RichText::new("Assim ele abre sem ser administrador, para não pedir a permissão toda vez. Para abrir já com ela, use o AnyRust instalado, abra como administrador e ligue esta opção de novo.").color(WARN));
+            }
+        });
     }
 
     fn security(&mut self, ui: &mut Ui) {
