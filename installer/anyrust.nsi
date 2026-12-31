@@ -19,6 +19,7 @@ OutFile "${OUT}"
 ; administrador escreve, porque o app pode abrir já com essa permissão.
 InstallDir "$PROGRAMFILES64\AnyRust"
 RequestExecutionLevel admin
+ManifestDPIAware true
 BrandingText "AnyRust ${VERSION}"
 
 VIProductVersion "${VERSION}.0"
@@ -30,6 +31,9 @@ VIAddVersionKey "LegalCopyright" "AnyRust"
 
 !define MUI_ICON "..\crates\app\assets\icon.ico"
 !define MUI_UNICON "..\crates\app\assets\icon.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "lateral.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "lateral.bmp"
+!define MUI_COMPONENTSPAGE_SMALLDESC
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TEXT "Vamos instalar o AnyRust ${VERSION} neste computador.$\r$\n$\r$\nSeu ID, sua senha e suas configurações continuam os mesmos se você já usava o AnyRust nesta conta."
 !define MUI_FINISHPAGE_RUN
@@ -47,6 +51,7 @@ VIAddVersionKey "LegalCopyright" "AnyRust"
 
 ; Fecha a cópia aberta, para poder trocar o arquivo e liberar a porta. A classe
 ; evita confundir com uma pasta de mesmo nome aberta no Explorer.
+!macro CloseRunning un
 Function ${un}CloseRunning
   FindWindow $0 "Window Class" "AnyRust"
   ${If} $0 = 0
