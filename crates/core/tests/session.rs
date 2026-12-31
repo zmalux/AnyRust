@@ -9,7 +9,8 @@ use std::{
 use anyhow::Result;
 use anyrust_core::{
     HostPlatform, Identity, Node, NodeConfig, NodeEvent,
-    node::ServerStatus,
+    internet::Relays,
+    node::{InternetStatus, ServerStatus},
     platform::{CursorSource, InputSink, VideoSource},
     protocol::*,
     rendezvous::Server,
@@ -108,6 +109,15 @@ struct Device {
 }
 
 fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
+    device_on(password, server, force_relay, None)
+}
+
+fn device_on(
+    password: &str,
+    server: Option<String>,
+    force_relay: bool,
+    internet: Option<Relays>,
+) -> Device {
     let log = Arc::new(Mutex::new(Log::default()));
     let dir = std::env::temp_dir().join(format!("anyrust-t-{:x}", rand::random::<u64>()));
     let online = Arc::new(Mutex::new(false));
@@ -129,6 +139,8 @@ fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
             discoverable: true,
             perms: Perms::default(),
             trusted: Vec::new(),
+            internet: internet.is_some(),
+            relays: internet.unwrap_or(Relays::Public),
             force_relay,
         },
         Arc::new(Fake {
@@ -136,7 +148,12 @@ fn device(password: &str, server: Option<String>, force_relay: bool) -> Device {
             dir: dir.clone(),
         }),
         move |e| match e {
-            NodeEvent::Server(s) => *o.lock().unwrap() = s == ServerStatus::Online,
+            NodeEvent::Internet(s) if s != InternetStatus::Off => {
+                *o.lock().unwrap() = s == InternetStatus::Online;
+            }
+            NodeEvent::Server(s) if s != ServerStatus::Off => {
+                *o.lock().unwrap() = s == ServerStatus::Online
+            }
             NodeEvent::ApprovalNeeded { reply, .. } => {
                 *ak.lock().unwrap() += 1;
                 match *a.lock().unwrap() {
@@ -490,4 +507,87 @@ async fn unknown_id_gives_a_clear_message() {
         .connect("9 999 999 999", Entry::password("s"), Quality::Fast, || {})
         .unwrap();
     assert!(ended(&v).await.contains("não encontrado"));
+}
+
+/// Sem rede local e sem caminho direto: só o ID e um servidor de passagem.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_id_works_across_the_internet() {
+    let (_map, url, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+    let net = || {
+        Some(Relays::Only(
+            url.clone(),
+            iroh::tls::CaTlsConfig::insecure_skip_verify(),
+        ))
+    };
+    let host = device_on("segredo", None, true, net());
+    let me = device_on("x", None, true, net());
+    until("os dois na internet", 20, || {
+        *host.online.lock().unwrap() && *me.online.lock().unwrap()
+    })
+    .await;
+    let dial = |entry| {
+        me.node
+            .connect(&host.node.id().to_string(), entry, Quality::Balanced, || {})
+            .unwrap()
+    };
+    let v = dial(Entry::password("segredo"));
+    until("vídeo", 20, || v.stats().frames > 30).await;
+    assert_eq!(v.phase(), Phase::Active);
+    assert!(v.stats().relayed);
+    v.button(Button::Left, true, 100, 200);
+    v.input(Input::Text("ação".into()));
+    until("entrada", 5, || host.log.lock().unwrap().inputs.len() >= 2).await;
+
+    let f = std::env::temp_dir().join(format!("anyrust-net-{:x}.bin", rand::random::<u64>()));
+    let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&f, &data).unwrap();
+    v.send_file(f.clone());
+    let there = host.dir.join(f.file_name().unwrap());
+    until("arquivo", 20, || there.exists()).await;
+    assert_eq!(std::fs::read(&there).unwrap(), data);
+
+    // A queda volta sozinha, também por aqui.
+    let before = v.stats().frames;
+    v.cut();
+    until("volta", 30, || {
+        v.phase() == Phase::Active && v.stats().frames > before + 20
+    })
+    .await;
+    v.close();
+
+    let v = dial(Entry::password("errada"));
+    until("senha recusada", 20, || {
+        v.phase() == Phase::Password { wrong: true }
+    })
+    .await;
+    v.close();
+}
+
+/// Usa os servidores públicos do iroh, então só roda quando pedido:
+/// `cargo test -p anyrust-core --test session public -- --ignored`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "precisa de internet"]
+async fn the_id_works_through_the_public_servers() {
+    let host = device_on("segredo", None, true, Some(Relays::Public));
+    let me = device_on("x", None, true, Some(Relays::Public));
+    until("os dois na internet", 40, || {
+        *host.online.lock().unwrap() && *me.online.lock().unwrap()
+    })
+    .await;
+    // O registro do endereço leva um instante para ser publicado.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let start = std::time::Instant::now();
+    let v = me
+        .node
+        .connect(
+            &host.node.id().to_string(),
+            Entry::password("segredo"),
+            Quality::Balanced,
+            || {},
+        )
+        .unwrap();
+    until("vídeo", 40, || v.stats().frames > 30).await;
+    println!("em {:?}: {:?}", start.elapsed(), v.stats());
+    assert_eq!(v.phase(), Phase::Active);
+    v.close();
 }

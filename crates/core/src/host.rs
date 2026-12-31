@@ -11,15 +11,18 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use quinn::{Connection, RecvStream};
-use tokio::{io::AsyncWriteExt, sync::mpsc};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::mpsc,
+};
 use tracing::{debug, warn};
 
 use crate::{
     DeviceId, HostPlatform,
     auth::{Pake, Role, SessionKey},
     flow::Flow,
-    net,
+    internet,
+    link::{Connection, RecvStream, SendStream},
     node::{NodeEvent, Shared},
     platform::{CursorSource, EncodedFrame},
     protocol::*,
@@ -36,12 +39,12 @@ pub const CLOSE_BYE: u32 = 1;
 pub const CLOSE_DENIED: u32 = 2;
 
 pub(crate) async fn handle(shared: Arc<Shared>, conn: Connection) -> Result<()> {
-    let peer = net::peer_id(&conn)?;
+    let peer = conn.peer_id()?;
     let (mut tx, mut rx) = tokio::time::timeout(HANDSHAKE_TIMEOUT, conn.accept_bi()).await??;
     let hello: Hello =
         tokio::time::timeout(HANDSHAKE_TIMEOUT, wire::recv(&mut rx, wire::MAX_PREAUTH)).await??;
 
-    let fingerprint = net::peer_fingerprint(&conn)?;
+    let fingerprint = conn.peer_fingerprint()?;
     let name = clean_name(&hello.name);
     let early = if hello.version != VERSION {
         Some(Denied::Version { host: VERSION })
@@ -57,7 +60,7 @@ pub(crate) async fn handle(shared: Arc<Shared>, conn: Connection) -> Result<()> 
 
     // `key` só existe quando houve senha; é ela que prova ao outro lado que
     // este é o aparelho certo.
-    let binding = net::channel_binding(&conn)?;
+    let binding = conn.channel_binding()?;
     let mut key = None;
     let mut ask = false;
     let mut perms = shared.default_perms();
@@ -178,7 +181,7 @@ pub(crate) async fn handle(shared: Arc<Shared>, conn: Connection) -> Result<()> 
         perms = p;
         // No Android, aceitar abre a autorização de captura do sistema.
         let end = Instant::now() + APPROVAL_TIMEOUT;
-        while !shared.platform.ready() && Instant::now() < end && conn.close_reason().is_none() {
+        while !shared.platform.ready() && Instant::now() < end && !conn.is_closed() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
@@ -204,11 +207,8 @@ pub(crate) async fn handle(shared: Arc<Shared>, conn: Connection) -> Result<()> 
         perms,
     });
     let r = session(&shared, &conn, tx, rx, peer).await;
-    let left = matches!(
-        conn.close_reason(),
-        Some(quinn::ConnectionError::ApplicationClosed(ref c)) if c.error_code == CLOSE_BYE.into()
-    );
-    conn.close(CLOSE_BYE.into(), b"");
+    let left = conn.was_closed_with(CLOSE_BYE);
+    conn.close(CLOSE_BYE, b"");
     // Só uma queda de rede deixa voltar sem pedir de novo.
     let dropped = r.is_err() && !left && !shared.ended_here(&conn);
     shared.session_over(&fingerprint, dropped);
@@ -218,7 +218,7 @@ pub(crate) async fn handle(shared: Arc<Shared>, conn: Connection) -> Result<()> 
 
 /// Confere a senha sem que ela trafegue. `None` se estiver errada.
 async fn check(
-    tx: &mut quinn::SendStream,
+    tx: &mut SendStream,
     rx: &mut RecvStream,
     secret: &str,
     theirs: &[u8],
@@ -277,10 +277,10 @@ impl Asks {
 }
 
 /// Deixa a recusa chegar antes de fechar.
-async fn refuse(conn: &Connection, mut tx: quinn::SendStream) -> Result<()> {
+async fn refuse(conn: &Connection, mut tx: SendStream) -> Result<()> {
     let _ = tx.finish();
     let _ = tokio::time::timeout(Duration::from_secs(3), conn.closed()).await;
-    conn.close(CLOSE_DENIED.into(), b"");
+    conn.close(CLOSE_DENIED, b"");
     Ok(())
 }
 
@@ -297,8 +297,20 @@ fn clean_name(s: &str) -> String {
 struct VideoCtl {
     display: AtomicU8,
     quality: AtomicU8,
+    /// Passando por um servidor público, que só aguenta pouco.
+    narrow: AtomicBool,
     reopen: AtomicBool,
     keyframe: AtomicBool,
+}
+
+impl VideoCtl {
+    fn quality(&self) -> Quality {
+        if self.narrow.load(Ordering::Relaxed) {
+            Quality::Narrow
+        } else {
+            quality_from(self.quality.load(Ordering::Relaxed))
+        }
+    }
 }
 
 fn quality_from(n: u8) -> Quality {
@@ -318,18 +330,22 @@ enum Pointer {
 async fn session(
     shared: &Arc<Shared>,
     conn: &Connection,
-    mut tx: quinn::SendStream,
+    mut tx: SendStream,
     mut rx: RecvStream,
     peer: DeviceId,
 ) -> Result<()> {
     let platform = shared.platform.clone();
-    let flow = Arc::new(Flow::new(Quality::default().max_bitrate(), FPS));
     let ctl = Arc::new(VideoCtl {
         display: AtomicU8::new(0),
         quality: AtomicU8::new(Quality::default() as u8),
+        narrow: AtomicBool::new(conn.relayed().unwrap_or_default()),
         reopen: AtomicBool::new(false),
         keyframe: AtomicBool::new(false),
     });
+    let flow = Arc::new(Flow::new(ctl.quality().max_bitrate(), FPS));
+    if ctl.narrow.load(Ordering::Relaxed) {
+        flow.with(|f| f.set_pace(Some(internet::RELAY_BPS), Instant::now()));
+    }
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ToViewer>();
     let (frame_tx, mut frame_rx) = mpsc::unbounded_channel::<(u64, EncodedFrame)>();
     let (input_tx, input_rx) = std_mpsc::channel::<Pointer>();
@@ -389,8 +405,13 @@ async fn session(
         loop {
             match wire::recv::<ToHost>(&mut rx, wire::MAX_CONTROL).await? {
                 ToHost::Quality(q) => {
+                    let before = ctl.quality();
                     ctl.quality.store(q as u8, Ordering::Relaxed);
-                    flow.with(|f| f.set_max_bitrate(q.max_bitrate()));
+                    if ctl.quality() == before {
+                        // Reabrir custa uma imagem inteira à toa.
+                        continue;
+                    }
+                    flow.with(|f| f.set_max_bitrate(ctl.quality().max_bitrate()));
                     ctl.reopen.store(true, Ordering::Release);
                 }
                 ToHost::Display(d) => {
@@ -491,7 +512,26 @@ async fn session(
         Ok::<_, anyhow::Error>(())
     };
 
+    // Pela internet, a sessão pode começar por um servidor e achar o caminho
+    // direto depois, ou perdê-lo.
+    let path = async {
+        while let Some(now) = conn.relayed() {
+            if ctl.narrow.swap(now, Ordering::Relaxed) != now {
+                debug!(%peer, relayed = now, "o caminho mudou");
+                let max = ctl.quality().max_bitrate();
+                flow.with(|f| {
+                    f.set_pace(now.then_some(internet::RELAY_BPS), Instant::now());
+                    f.restart(max);
+                });
+                ctl.reopen.store(true, Ordering::Release);
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        std::future::pending::<Result<()>>().await
+    };
+
     let r = tokio::select! {
+        r = path => r,
         r = frames => r.context("vídeo"),
         r = control_out => r.context("controle"),
         r = control_in => r.context("controle"),
@@ -541,7 +581,7 @@ fn video_loop(
     let mut failures = 0u32;
     'open: while !flow.is_closed() {
         ctl.reopen.store(false, Ordering::Release);
-        let quality = quality_from(ctl.quality.load(Ordering::Relaxed));
+        let quality = ctl.quality();
         let display = ctl.display.load(Ordering::Relaxed);
         let mut src = match platform.open_video(display, quality, flow.with(|f| f.bitrate())) {
             Ok(s) => s,
@@ -612,7 +652,7 @@ fn cursor_loop(
         {
             seq = seq.wrapping_add(1);
             let d = postcard::to_stdvec(&Datagram::CursorAt { seq, x, y }).expect("tamanho fixo");
-            let _ = conn.send_datagram(d.into());
+            conn.send_datagram(d.into());
             sent = Instant::now();
         }
         last = at;
@@ -696,17 +736,19 @@ async fn receive_file(shared: &Shared, mut s: RecvStream) -> Result<PathBuf> {
     let r = async {
         let mut f = tokio::fs::File::create(&part).await?;
         let mut left = h.size;
+        let mut buf = vec![0; 64 * 1024];
         while left > 0 {
             if !shared.perms().files {
                 bail!("o envio de arquivos foi bloqueado");
             }
-            let Some(c) = s.read_chunk(256 * 1024, true).await? else {
+            let n = s.read(&mut buf).await?;
+            if n == 0 {
                 bail!("o envio foi interrompido");
-            };
+            }
             left = left
-                .checked_sub(c.bytes.len() as u64)
+                .checked_sub(n as u64)
                 .context("o arquivo veio maior que o anunciado")?;
-            f.write_all(&c.bytes).await?;
+            f.write_all(&buf[..n]).await?;
         }
         f.sync_all().await?;
         drop(f);

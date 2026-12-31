@@ -12,9 +12,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use quinn::{ClientConfig, Connection, Endpoint};
+use quinn::{ClientConfig, Endpoint};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinSet,
 };
 use tracing::debug;
@@ -22,7 +22,10 @@ use tracing::debug;
 use crate::{
     DeviceId, HostPlatform, Identity,
     auth::Throttle,
-    discovery, host, net,
+    discovery, host,
+    internet::{self, Relays},
+    link::Connection,
+    net,
     protocol::*,
     relay,
     rendezvous::{FromServer, PeerInfo, Ticket, ToServer},
@@ -30,6 +33,8 @@ use crate::{
     wire,
 };
 
+/// Vantagem dada à rede local antes de sair para a internet.
+const LOCAL_FIRST: Duration = Duration::from_millis(600);
 /// Vantagem dada ao caminho direto antes de tentar o relay.
 const RELAY_DELAY: Duration = Duration::from_millis(1200);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
@@ -52,6 +57,9 @@ pub struct NodeConfig {
     pub perms: Perms,
     /// Impressões digitais de quem entra sem perguntar.
     pub trusted: Vec<String>,
+    /// Acesso pela internet sem servidor próprio.
+    pub internet: bool,
+    pub relays: Relays,
     /// Ignora os caminhos diretos. Serve para testar o relay.
     pub force_relay: bool,
 }
@@ -64,8 +72,17 @@ pub enum ServerStatus {
     Failed(String),
 }
 
+/// Se outros aparelhos acham este pela internet, só com o ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InternetStatus {
+    Off,
+    Connecting,
+    Online,
+}
+
 pub enum NodeEvent {
     Server(ServerStatus),
+    Internet(InternetStatus),
     ApprovalNeeded {
         peer: DeviceId,
         name: String,
@@ -116,7 +133,7 @@ pub(crate) struct Shared {
     pub asks: Mutex<host::Asks>,
     resume: Mutex<Option<Resume>>,
     /// Última conexão encerrada por quem está neste aparelho.
-    ended: Mutex<Option<usize>>,
+    ended: Mutex<Option<(bool, usize)>>,
     session: Mutex<Option<(DeviceId, Connection)>>,
 }
 
@@ -135,7 +152,7 @@ const RESUME_WINDOW: Duration = Duration::from_secs(90);
 /// Libera a vaga de sessão ao sair.
 pub(crate) struct Slot {
     shared: Arc<Shared>,
-    conn: usize,
+    conn: (bool, usize),
 }
 
 impl Drop for Slot {
@@ -193,7 +210,7 @@ impl Shared {
     pub fn in_session_with_other(&self, peer: DeviceId) -> bool {
         let s = self.session.lock().unwrap();
         s.as_ref()
-            .is_some_and(|(id, c)| *id != peer && c.close_reason().is_none())
+            .is_some_and(|(id, c)| *id != peer && !c.is_closed())
     }
     pub fn new_resume(&self, fingerprint: &str) -> String {
         let secret = format!("{:032x}", rand::random::<u128>());
@@ -220,7 +237,7 @@ impl Shared {
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|s| s.1.close_reason().is_none())
+            .is_some_and(|s| !s.1.is_closed())
         {
             return;
         }
@@ -256,10 +273,10 @@ impl Shared {
     pub fn claim_session(self: &Arc<Self>, peer: DeviceId, conn: &Connection) -> Option<Slot> {
         let mut s = self.session.lock().unwrap();
         if let Some((id, old)) = s.as_ref() {
-            if *id != peer && old.close_reason().is_none() {
+            if *id != peer && !old.is_closed() {
                 return None;
             }
-            old.close(host::CLOSE_BYE.into(), b"substituida");
+            old.close(host::CLOSE_BYE, b"substituida");
         }
         *s = Some((peer, conn.clone()));
         Some(Slot {
@@ -279,6 +296,9 @@ pub struct Node {
     relay_ip: Mutex<Option<IpAddr>>,
     force_relay: bool,
     server_tx: mpsc::UnboundedSender<ServerCmd>,
+    relays: Relays,
+    internet: internet::Slot,
+    internet_on: watch::Sender<bool>,
     rt: tokio::runtime::Handle,
 }
 
@@ -335,6 +355,9 @@ impl Node {
             relay_ip: Mutex::new(None),
             force_relay: cfg.force_relay,
             server_tx,
+            relays: cfg.relays,
+            internet: internet::Slot::default(),
+            internet_on: watch::channel(cfg.internet).0,
             rt: tokio::runtime::Handle::current(),
         });
         tokio::spawn(accept_loop(node.shared.clone(), endpoint));
@@ -348,6 +371,7 @@ impl Node {
                 tracing::warn!("busca na rede local desligada: {e:#}");
             }
         });
+        tokio::spawn(internet_loop(node.clone()));
         tokio::spawn(server_loop(node.clone(), cfg.server, server_rx));
         Ok(node)
     }
@@ -411,6 +435,14 @@ impl Node {
         discovery::scan(self.id(), wait).await
     }
 
+    pub fn set_internet(&self, on: bool) {
+        self.internet_on.send_if_modified(|v| {
+            let changed = *v != on;
+            *v = on;
+            changed
+        });
+    }
+
     pub fn set_server(&self, s: Option<String>) {
         let _ = self.server_tx.send(ServerCmd::Use(s));
     }
@@ -419,7 +451,7 @@ impl Node {
     pub fn end_session(&self) {
         if let Some((_, c)) = self.shared.session.lock().unwrap().take() {
             *self.shared.ended.lock().unwrap() = Some(c.stable_id());
-            c.close(host::CLOSE_BYE.into(), b"");
+            c.close(host::CLOSE_BYE, b"");
         }
     }
 
@@ -524,10 +556,27 @@ impl Node {
                 direct(ep, cfg, addr, Some(id)).await
             });
         }
+        let internet = self.internet.lock().unwrap().clone();
+        let mut not_found = "Aparelho não encontrado na sua rede. Confira o ID, se o AnyRust está aberto do outro lado e se os dois estão no mesmo Wi-Fi. Uma VPN ligada, como a Mullvad, também pode bloquear a rede local.";
+        if let Some(net) = internet {
+            not_found = if internet::is_reachable(&net) {
+                "Aparelho não encontrado. Confira o ID e se o AnyRust está aberto, atualizado e com internet do outro lado."
+            } else {
+                "Aparelho não encontrado na sua rede, e este aparelho ainda não conseguiu sair para a internet. Confira a conexão e tente de novo."
+            };
+            let (relays, me) = (self.relays.clone(), self.identity.clone());
+            set.spawn(async move {
+                tokio::time::sleep(LOCAL_FIRST).await;
+                let conn = internet::dial(&net, &relays, &me, id).await?;
+                Ok(Path {
+                    relayed: conn.relayed().unwrap_or_default(),
+                    conn,
+                    _endpoint: None,
+                })
+            });
+        }
         let (tx, rx) = oneshot::channel();
         let asked = self.server_tx.send(ServerCmd::Lookup(id, tx)).is_ok();
-        let mut not_found =
-            "Aparelho não encontrado. Confira o ID e se o AnyRust está aberto do outro lado.";
         if asked {
             // A busca local corre enquanto o servidor responde. Um relatório de
             // "não encontrado" do servidor não cancela a busca local.
@@ -537,10 +586,7 @@ impl Node {
                 Ok(Ok(FromServer::SlowDown)) => {
                     not_found = "Muitas buscas seguidas. Espere alguns segundos.";
                 }
-                Ok(Ok(_)) => {}
-                _ => {
-                    not_found = "Aparelho não encontrado na sua rede. Confira o ID, se o AnyRust está aberto do outro lado e se os dois estão no mesmo Wi-Fi. Uma VPN ligada, como a Mullvad, também pode bloquear a rede local.";
-                }
+                _ => {}
             }
         }
         first(set, not_found).await
@@ -597,7 +643,7 @@ impl Node {
                     let inc = tokio::time::timeout(Duration::from_secs(20), ep.accept())
                         .await?
                         .context("relay fechado")?;
-                    let r = host::handle(shared, inc.await?).await;
+                    let r = host::handle(shared, inc.await?.into()).await;
                     ep.wait_idle().await;
                     r
                 };
@@ -628,10 +674,11 @@ async fn direct(
     let conn = tokio::time::timeout(CONNECT_TIMEOUT, ep.connect_with(cfg, addr, "anyrust")?)
         .await
         .map_err(|_| anyhow!("tempo esgotado"))??;
+    let conn = Connection::from(conn);
     if let Some(id) = expect
-        && net::peer_id(&conn)? != id
+        && conn.peer_id()? != id
     {
-        conn.close(host::CLOSE_DENIED.into(), b"");
+        conn.close(host::CLOSE_DENIED, b"");
         bail!("outro aparelho respondeu em {addr}");
     }
     Ok(Path {
@@ -667,7 +714,7 @@ async fn accept_loop(shared: Arc<Shared>, ep: Endpoint) {
         let shared = shared.clone();
         tokio::spawn(async move {
             let _slot = slot;
-            let r = async { host::handle(shared, inc.await?).await };
+            let r = async { host::handle(shared, inc.await?.into()).await };
             if let Err(e) = r.await {
                 debug!("conexão recebida terminou: {e:#}");
             }
@@ -718,6 +765,84 @@ fn split_host_port(s: &str, default: u16) -> Result<(String, u16)> {
         bail!("endereço inválido: {s}");
     }
     Ok((h.to_string(), p))
+}
+
+/// Deixa este aparelho alcançável pela internet, enquanto isso estiver ligado.
+async fn internet_loop(node: Arc<Node>) {
+    let mut on = node.internet_on.subscribe();
+    let say = |s| node.shared.emit(NodeEvent::Internet(s));
+    loop {
+        if !*on.borrow_and_update() {
+            say(InternetStatus::Off);
+            if on.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        say(InternetStatus::Connecting);
+        let ep = match internet::open(node.id(), &node.relays).await {
+            Ok(ep) => ep,
+            Err(e) => {
+                tracing::warn!("internet: {e:#}");
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(10)) => {}
+                    _ = on.changed() => {}
+                }
+                continue;
+            }
+        };
+        *node.internet.lock().unwrap() = Some(ep.clone());
+        let status = async {
+            let mut last = InternetStatus::Connecting;
+            let mut from = internet::local_address();
+            loop {
+                // No Android o iroh não percebe a troca do Wi-Fi pelos dados.
+                let now = internet::local_address();
+                if now != from {
+                    from = now;
+                    ep.network_change().await;
+                }
+                let now = if internet::is_reachable(&ep) {
+                    InternetStatus::Online
+                } else {
+                    InternetStatus::Connecting
+                };
+                if now != last {
+                    last = now;
+                    say(now);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        tokio::select! {
+            () = internet_accept(&node, &ep) => {}
+            () = status => {}
+            _ = on.changed() => {}
+        }
+        *node.internet.lock().unwrap() = None;
+        ep.close().await;
+    }
+}
+
+async fn internet_accept(node: &Arc<Node>, ep: &iroh::Endpoint) {
+    let room = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    while let Some(inc) = ep.accept().await {
+        let Ok(slot) = room.clone().try_acquire_owned() else {
+            inc.refuse();
+            continue;
+        };
+        let node = node.clone();
+        tokio::spawn(async move {
+            let _slot = slot;
+            let r = async {
+                let conn = internet::welcome(inc, &node.identity).await?;
+                host::handle(node.shared.clone(), conn).await
+            };
+            if let Err(e) = r.await {
+                debug!("conexão pela internet terminou: {e:#}");
+            }
+        });
+    }
 }
 
 /// Mantém o registro no servidor, reconectando quando cai.

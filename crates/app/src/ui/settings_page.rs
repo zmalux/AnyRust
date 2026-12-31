@@ -1,6 +1,9 @@
 //! Configurações, em seções como num programa de verdade.
 
-use anyrust_core::protocol::{Perms, Quality};
+use anyrust_core::{
+    node::ServerStatus,
+    protocol::{Perms, Quality},
+};
 use eframe::egui::{self, RichText, Ui};
 
 use super::{
@@ -90,8 +93,23 @@ impl App {
             }
         });
         theme::card(ui, |ui| {
-            ui.heading("Servidor, para acessar de fora");
-            ui.label(muted("Na mesma rede não precisa. Pela internet, os dois aparelhos usam o mesmo servidor AnyRust, em um computador com IP público."));
+            ui.heading("Acesso pela internet");
+            if ui
+                .checkbox(
+                    &mut self.settings.internet,
+                    "Conectar com aparelhos em outras redes, só com o ID",
+                )
+                .changed()
+            {
+                self.node.set_internet(self.settings.internet);
+            }
+            ui.label(muted("Os aparelhos se ligam direto quando dá. Quando não dá, os dados passam cifrados pelos servidores públicos do iroh, que veem os endereços IP e o volume, mas não a tela, a senha nem o que você digita. Deixe ligado nos dois aparelhos."));
+            let (color, text) = self.status();
+            ui.label(RichText::new(text).color(color));
+        });
+        theme::card(ui, |ui| {
+            ui.heading("Servidor próprio (opcional)");
+            ui.label(muted("Só para quem prefere usar o próprio servidor AnyRust, em um computador com IP público. Os dois aparelhos usam o mesmo."));
             ui.add(field(
                 &mut self.server_draft,
                 "exemplo.com ou 203.0.113.5:21710",
@@ -101,7 +119,12 @@ impl App {
                 self.settings.server = new.clone();
                 self.node.set_server(Some(new));
             }
-            let (color, text) = self.status();
+            let (color, text) = match &self.server {
+                ServerStatus::Off => return,
+                ServerStatus::Connecting => (WARN, "Conectando ao servidor…".to_string()),
+                ServerStatus::Online => (PATINA, "Servidor conectado.".to_string()),
+                ServerStatus::Failed(e) => (WARN, format!("O servidor não respondeu ({e}).")),
+            };
             ui.label(RichText::new(text).color(color));
         });
         #[cfg(windows)]

@@ -2,7 +2,10 @@
 
 use std::sync::atomic::Ordering;
 
-use anyrust_core::{node::ServerStatus, protocol::Platform};
+use anyrust_core::{
+    node::{InternetStatus, ServerStatus},
+    protocol::Platform,
+};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, Ui, pos2,
     vec2,
@@ -191,11 +194,14 @@ impl App {
 
     /// Faixa de aviso, só quando falta algo para acessar de fora.
     fn server_strip(&mut self, ui: &mut Ui) {
-        let text = match &self.server {
-            ServerStatus::Off => {
-                "Funcionando só na sua rede. Para acessar de qualquer lugar, configure um servidor."
+        let text = match (self.internet, &self.server) {
+            (InternetStatus::Online, _) | (_, ServerStatus::Online) => return,
+            (InternetStatus::Off, ServerStatus::Off) => {
+                "Funcionando só na sua rede. Toque aqui para ligar o acesso pela internet."
             }
-            ServerStatus::Failed(_) => "O servidor não respondeu. Por enquanto, só na sua rede.",
+            (InternetStatus::Off, ServerStatus::Failed(_)) => {
+                "O servidor não respondeu. Por enquanto, só na sua rede."
+            }
             _ => return,
         };
         egui::Panel::top("faixa")
@@ -558,6 +564,18 @@ impl App {
     }
 
     pub(super) fn status(&self) -> (Color32, String) {
+        match self.internet {
+            InternetStatus::Online => {
+                return (PATINA, "Pronto para conexões de qualquer lugar.".into());
+            }
+            InternetStatus::Connecting if self.server != ServerStatus::Online => {
+                return (
+                    WARN,
+                    "Pronto na sua rede local. Conectando à internet…".into(),
+                );
+            }
+            _ => {}
+        }
         match &self.server {
             ServerStatus::Off => (PATINA, "Pronto para conexões na sua rede local.".into()),
             ServerStatus::Connecting => (WARN, "Conectando ao servidor…".into()),

@@ -6,6 +6,7 @@ pub const VERSION: u16 = 3;
 pub const ALPN_PEER: &[u8] = b"anyrust-peer/1";
 /// Usado só para abrir passagem no NAT; o aperto de mão falha de propósito.
 pub const ALPN_PUNCH: &[u8] = b"anyrust-punch/1";
+pub const ALPN_INTERNET: &[u8] = b"anyrust-net/1";
 pub const ALPN_SERVER: &[u8] = b"anyrust-rdv/1";
 /// Porta UDP padrão para conexão direta por IP.
 pub const DEFAULT_PORT: u16 = 21700;
@@ -84,6 +85,9 @@ pub enum Quality {
     Balanced,
     /// Resolução original.
     Sharp,
+    /// O que cabe num servidor público de passagem. Quem compartilha escolhe
+    /// sozinho, nunca vem de quem assiste.
+    Narrow,
 }
 
 impl Quality {
@@ -92,6 +96,7 @@ impl Quality {
             Self::Fast => 1280,
             Self::Balanced => 1920,
             Self::Sharp => 3840,
+            Self::Narrow => 960,
         }
     }
 
@@ -100,6 +105,8 @@ impl Quality {
             Self::Fast => 6_000_000,
             Self::Balanced => 16_000_000,
             Self::Sharp => 40_000_000,
+            // Por quadro. O total quem segura é `Flow::set_pace`.
+            Self::Narrow => 1_000_000,
         }
     }
 }

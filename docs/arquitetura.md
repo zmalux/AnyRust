@@ -21,6 +21,24 @@ ID. O primeiro caminho que funcionar vence.
 O relay copia pacotes UDP entre dois endereços que apresentaram o mesmo passe de
 128 bits. O QUIC continua de ponta a ponta, por dentro dele.
 
+## Pela internet, sem servidor próprio (`internet.rs`)
+
+O iroh acha o outro lado pelo DNS dele, abre passagem no NAT e, se não der, passa os
+dados pelos relays públicos. A tentativa começa 600 ms depois da busca na rede local,
+e o primeiro caminho que funcionar vence. Começando por um relay, a conexão muda
+sozinha para o caminho direto quando ele abre.
+
+Por conexão, um relay público deixava passar uns 390 kb/s, medidos em 30/12/2026. Acima
+disso ele não descarta, só atrasa. Por isso, enquanto o caminho for esse, o vídeo sai em
+960 pixels com um teto de 320 kb/s contado em bytes (`Flow::set_pace`), e os arquivos
+também vão mais devagar.
+
+O endereço no iroh é uma chave calculada do ID, para que o ID baste. Como ela é
+pública, não prova identidade. Por isso, antes de qualquer mensagem, os dois lados
+trocam o certificado do aparelho e uma assinatura sobre um valor exportado daquela
+sessão TLS, mais o papel de cada um. Só então a conexão chega ao resto do programa,
+que a trata como qualquer outra (`link.rs`).
+
 ## Autenticação
 
 1. TLS 1.3 com certificado dos dois lados. Cada um prova ter a própria chave.
@@ -55,7 +73,8 @@ Aplicada no começo do `main`, antes das threads:
 - **Windows:** `ProcessChildProcessPolicy` (sem processos filhos), sem pontos de
   extensão antigos, sem imagens remotas, e DLLs só da pasta do sistema.
 - **Linux:** filtro seccomp que nega `execve` e `execveat`.
-- **Android:** vale o isolamento do próprio sistema. O app não executa comandos.
+- **Android:** vale o isolamento do próprio sistema. Só o iroh
+  consulta a rota de rede com o comando `ip` do sistema.
 
 ## Canais
 

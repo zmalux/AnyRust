@@ -10,6 +10,8 @@ pub mod gestures;
 pub mod harden;
 pub mod host;
 pub mod identity;
+pub mod internet;
+pub mod link;
 pub mod net;
 pub mod node;
 pub mod platform;

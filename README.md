@@ -50,13 +50,15 @@ já acessados ficam na tela inicial, com uma miniatura da última imagem, e pode
 virar favoritos ou ganhar outro nome. Os que estão com o AnyRust aberto na mesma
 rede aparecem sozinhos em **Encontrados**.
 
-Na mesma rede, o ID basta: um aparelho acha o outro sozinho. Também dá para
-digitar o endereço IP. Para acessar pela internet, veja
-[Servidor](#servidor-para-acessar-de-fora).
+O ID basta, na mesma rede ou em redes diferentes, como o Wi-Fi de casa e os dados
+do celular. Na mesma rede também dá para digitar o endereço IP. Veja
+[Pela internet](#pela-internet).
 
 ### Se o aparelho não for encontrado
 
-Confira o ID e se os dois estão no mesmo Wi-Fi. Uma VPN ligada em qualquer um deles
+Confira o ID e se os dois têm a mesma versão do AnyRust e internet. A tela inicial
+diz **Pronto para conexões de qualquer lugar** quando o acesso pela internet está de
+pé. Sem ele, os dois precisam estar no mesmo Wi-Fi, e uma VPN ligada em qualquer um
 pode bloquear a rede local. Na Mullvad, ligue **Compartilhamento de rede local** em
 **Configurações**, **Configurações de VPN**.
 
@@ -66,6 +68,8 @@ pode bloquear a rede local. Na Mullvad, ligue **Compartilhamento de rede local**
 |---|---|---|---|
 | `AnyRust.apk` | Sim | Sim | Não |
 | `AnyRust-controle-total.apk` | Sim | Sim | Sim |
+
+Os dois são para celulares de 64 bits (arm64).
 
 O segundo usa o serviço de Acessibilidade, a única forma de um app comum tocar na
 tela de outro. Em alguns países, o Brasil entre eles, o Play Protect bloqueia
@@ -96,7 +100,7 @@ e as opções, e pode ser arrastado para onde não atrapalhar.
 
 ## Por que o atraso é baixo
 
-- **Caminho mais curto.** Os aparelhos se conectam direto, por QUIC sobre UDP. O
+- **Caminho mais curto.** Os aparelhos se conectam direto, por QUIC sobre UDP. Um
   servidor só entra se a rede impedir.
 - **Nada de fila.** Poucos quadros viajam ao mesmo tempo. Se a rede aperta, o app
   pula para a imagem mais nova e reduz a taxa antes que o atraso apareça.
@@ -128,7 +132,7 @@ cargo run --release -p anyrust-core --example latency -- 10 2   # ida em ms, per
   o que impede testar senhas offline e denuncia um intermediário.
 - O ID é calculado do certificado do aparelho. Quando você conecta por ID, o app
   confere se quem respondeu é mesmo o dono dele.
-- O servidor vê IDs e endereços IP. Não vê a tela, a senha nem o que é digitado.
+- Um servidor no caminho vê endereços IP e o volume de dados. Não vê a tela, a senha nem o que é digitado.
 - Sem senha definida, só entra quem a pessoa aceitar na tela. Três recusas em um
   minuto fazem os pedidos seguintes serem ignorados por um tempo.
 - Depois de 5 senhas erradas há uma pausa de 30 segundos.
@@ -154,10 +158,28 @@ uma falha estão em [SECURITY.md](SECURITY.md).
 > Use só em aparelhos seus ou com autorização do dono. Desconfie de quem ligar
 > pedindo seu ID ou mandando aceitar uma conexão.
 
-## Servidor, para acessar de fora
+## Pela internet
 
-Pela internet, os aparelhos precisam de um ponto de encontro com IP público. Ele
-é leve, e uma VPS pequena basta:
+Não precisa configurar nada. O AnyRust usa o [iroh](https://iroh.computer), também em
+Rust, que liga os dois aparelhos direto quando os roteadores permitem. Quando não
+permitem, os dados passam, cifrados de ponta a ponta, pelos servidores públicos do
+projeto.
+
+Esses servidores são gratuitos e têm limite de velocidade. Enquanto a sessão passa por
+um deles, a imagem cai para 960 pixels e poucos quadros por segundo, e volta à qualidade
+escolhida assim que o caminho direto abre. O número em ms, no alto da sessão, mostra
+qual está em uso. Além disso, segundo os próprios
+[autores](https://docs.iroh.computer/iroh-services/relays/public), servem para
+desenvolvimento e uso pessoal, sem garantia de funcionamento. Quem for distribuir o
+AnyRust para muita gente deve manter servidores próprios.
+
+Para usar só na rede local, desmarque a opção em **Configurações**, **Geral e
+conexão**.
+
+### Servidor próprio (opcional)
+
+O AnyRust também tem o seu servidor, para quem não quer depender dos públicos. Ele é
+leve, e uma VPS pequena com IP público basta:
 
 ```sh
 anyrust-server            # portas UDP 21710 e 21711

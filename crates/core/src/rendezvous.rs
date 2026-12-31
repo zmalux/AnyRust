@@ -143,7 +143,7 @@ async fn serve(
     session: u64,
 ) -> Result<()> {
     let conn = tokio::time::timeout(Duration::from_secs(10), incoming).await??;
-    let id = net::peer_id(&conn)?;
+    let id = crate::link::Connection::from(conn.clone()).peer_id()?;
     let observed = net::canonical(conn.remote_address());
     let (mut send, mut recv) =
         tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await??;

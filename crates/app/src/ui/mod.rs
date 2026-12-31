@@ -22,7 +22,8 @@ use anyhow::{Context as _, Result};
 use anyrust_core::{
     DeviceId, HostPlatform, Identity, Node, NodeConfig, NodeEvent,
     discovery::Found,
-    node::ServerStatus,
+    internet::Relays,
+    node::{InternetStatus, ServerStatus},
     protocol::{DEFAULT_PORT, Perms},
     viewer::{Entry, Phase},
 };
@@ -69,6 +70,7 @@ pub struct App {
     settings: Settings,
     saved: Settings,
     server: ServerStatus,
+    internet: InternetStatus,
     server_draft: String,
     password_draft: String,
     approval: Option<Request>,
@@ -130,6 +132,8 @@ impl App {
                     .iter()
                     .map(|t| t.fingerprint.clone())
                     .collect(),
+                internet: settings.internet,
+                relays: Relays::Public,
                 force_relay: std::env::var_os("ANYRUST_FORCE_RELAY").is_some(),
             },
             platform,
@@ -176,6 +180,7 @@ impl App {
             thumbs: Thumbs::new(&dir),
             dir,
             server: ServerStatus::Off,
+            internet: InternetStatus::Off,
             server_draft: settings.server.clone(),
             password_draft: settings.fixed_password.clone(),
             saved: settings.clone(),
@@ -210,6 +215,7 @@ impl App {
         };
         match e {
             NodeEvent::Server(s) => self.server = s,
+            NodeEvent::Internet(s) => self.internet = s,
             NodeEvent::ApprovalNeeded {
                 peer,
                 name,

@@ -12,12 +12,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use quinn::{Connection, RecvStream};
-use tokio::sync::{Notify, mpsc};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{Notify, mpsc},
+};
 
 use crate::{
     auth::{Pake, Role},
-    net,
+    link::{Connection, RecvStream},
     protocol::*,
     video::{H264Decoder, Rgba},
     wire,
@@ -235,7 +237,7 @@ impl Viewer {
         let seq = self.next_seq();
         if let Some(c) = self.0.conn.lock().unwrap().as_ref() {
             let d = postcard::to_stdvec(&Datagram::Move { seq, x, y }).expect("tamanho fixo");
-            let _ = c.send_datagram(d.into());
+            c.send_datagram(d.into());
         }
     }
 
@@ -282,7 +284,7 @@ impl Viewer {
     #[doc(hidden)]
     pub fn cut(&self) {
         if let Some(c) = self.0.conn.lock().unwrap().as_ref() {
-            c.close(99u32.into(), b"");
+            c.close(99, b"");
         }
     }
 
@@ -322,11 +324,11 @@ impl Viewer {
         name: &str,
         by_id: bool,
     ) -> Result<()> {
-        let fingerprint = net::peer_fingerprint(&conn)?;
+        let fingerprint = conn.peer_fingerprint()?;
         let entry = self.0.entry.lock().unwrap().clone();
         // Um IP pode passar a outro aparelho; um ID, não.
         if by_id && entry.known.as_ref().is_some_and(|k| *k != fingerprint) {
-            conn.close(crate::host::CLOSE_DENIED.into(), b"");
+            conn.close(crate::host::CLOSE_DENIED, b"");
             bail!(
                 "A identidade desse aparelho mudou desde a última vez. Se ele foi reinstalado, remova-o da lista e conecte de novo."
             );
@@ -359,8 +361,11 @@ impl Viewer {
             },
         )
         .await?;
-        let binding = net::channel_binding(&conn)?;
+        let binding = conn.channel_binding()?;
         let mut key = None;
+        // Um aviso antigo não pode interromper a espera. Descartar antes de
+        // mostrar o pedido: depois, a senha pode já ter sido digitada.
+        let _ = tokio::time::timeout(Duration::ZERO, self.password_given()).await;
         match (wire::recv(&mut rx, wire::MAX_PREAUTH).await?, pake) {
             (HelloReply::Denied(d), _) => return Err(d.into()),
             (HelloReply::Challenge { pake: theirs }, Some(p)) => {
@@ -375,17 +380,15 @@ impl Viewer {
             (HelloReply::Known, None) => {}
             _ => bail!("resposta inesperada do outro lado"),
         }
-        // Um aviso antigo não pode interromper esta espera.
-        let _ = tokio::time::timeout(Duration::ZERO, self.password_given()).await;
         let (info, resume) = loop {
             let reply = tokio::select! {
                 r = wire::recv(&mut rx, wire::MAX_CONTROL) => r?,
                 () = self.password_given(), if key.is_none() => {
-                    conn.close(crate::host::CLOSE_BYE.into(), b"");
+                    conn.close(crate::host::CLOSE_BYE, b"");
                     return Err(UsePassword.into());
                 }
                 () = self.stopped() => {
-                    conn.close(crate::host::CLOSE_BYE.into(), b"");
+                    conn.close(crate::host::CLOSE_BYE, b"");
                     bail!("Sessão encerrada.");
                 }
             };
@@ -516,7 +519,9 @@ impl Viewer {
             loop {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 send_ack(&conn, acked.load(Ordering::Relaxed));
-                self.0.state.lock().unwrap().stats.rtt = conn.rtt();
+                let mut s = self.0.state.lock().unwrap();
+                s.stats.rtt = conn.rtt();
+                s.stats.relayed = conn.relayed().unwrap_or(relayed);
             }
             #[allow(unreachable_code)]
             Ok::<_, anyhow::Error>(())
@@ -530,12 +535,8 @@ impl Viewer {
             _ = self.stopped() => Ok(()),
         };
         *self.0.conn.lock().unwrap() = None;
-        let deliberate = matches!(
-            conn.close_reason(),
-            Some(quinn::ConnectionError::ApplicationClosed(ref c))
-                if c.error_code == crate::host::CLOSE_BYE.into()
-        );
-        conn.close(crate::host::CLOSE_BYE.into(), b"");
+        let deliberate = conn.was_closed_with(crate::host::CLOSE_BYE);
+        conn.close(crate::host::CLOSE_BYE, b"");
         if deliberate { Ok(()) } else { r }
     }
 }
@@ -543,7 +544,7 @@ impl Viewer {
 fn send_ack(conn: &Connection, frame: u64) {
     if frame != u64::MAX {
         let d = postcard::to_stdvec(&Datagram::Ack { frame }).expect("tamanho fixo");
-        let _ = conn.send_datagram(d.into());
+        conn.send_datagram(d.into());
     }
 }
 
@@ -604,7 +605,7 @@ fn decode_loop(
         if waiting.len() > MAX_WAITING {
             // O outro lado pula quadros de propósito, ou algo se perdeu de vez.
             me.set_notice("O vídeo chegou fora de ordem.".into());
-            conn.close(0u32.into(), b"video");
+            conn.close(0, b"video");
             return;
         }
         while let Some(f) = waiting.remove(&next) {
@@ -670,9 +671,24 @@ async fn send_file(conn: &Connection, path: &std::path::Path) -> Result<()> {
         },
     )
     .await?;
-    tokio::io::copy(&mut f, &mut s).await?;
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        // Por um servidor público, o arquivo não pode ocupar tudo: o mouse e o
+        // teclado vão pelo mesmo lugar.
+        let slow = conn.relayed() == Some(true);
+        let max = if slow { 8 * 1024 } else { buf.len() };
+        let n = f.read(&mut buf[..max]).await?;
+        if n == 0 {
+            break;
+        }
+        s.write_all(&buf[..n]).await?;
+        if slow {
+            let bps = f64::from(crate::internet::RELAY_BPS) * 0.8;
+            tokio::time::sleep(Duration::from_secs_f64(n as f64 * 8.0 / bps)).await;
+        }
+    }
     s.finish()?;
     // Espera a confirmação para o envio não morrer junto com o stream.
-    let _ = s.stopped().await;
+    s.stopped().await;
     Ok(())
 }

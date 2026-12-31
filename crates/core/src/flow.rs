@@ -37,6 +37,9 @@ pub struct FlowState {
     last_decrease: Instant,
     last_ack: Instant,
     sent_bytes: u64,
+    /// Teto de bits por segundo, contado em bytes de verdade.
+    pace: Option<u32>,
+    next_at: Instant,
     closed: bool,
 }
 
@@ -52,6 +55,8 @@ impl FlowState {
             last_decrease: now,
             last_ack: now,
             sent_bytes: 0,
+            pace: None,
+            next_at: now,
             closed: false,
         }
     }
@@ -72,7 +77,8 @@ impl FlowState {
     }
 
     pub fn can_send(&self, now: Instant) -> bool {
-        self.in_flight.len() < self.window() || now.duration_since(self.last_ack) > STALL
+        now >= self.next_at
+            && (self.in_flight.len() < self.window() || now.duration_since(self.last_ack) > STALL)
     }
 
     pub fn on_sent(&mut self, id: u64, bytes: usize, keyframe: bool, now: Instant) {
@@ -88,6 +94,25 @@ impl FlowState {
             keyframe,
         });
         self.sent_bytes += bytes as u64;
+        if let Some(bps) = self.pace {
+            let cost = Duration::from_secs_f64(bytes as f64 * 8.0 / f64::from(bps));
+            self.next_at = self.next_at.max(now) + cost;
+        }
+    }
+
+    /// Limita o que sai, para redes que cortam quem passa de um total. Os quadros
+    /// ficam mais espaçados em vez de formar fila no caminho.
+    pub fn set_pace(&mut self, bps: Option<u32>, now: Instant) {
+        self.pace = bps;
+        self.next_at = now;
+    }
+
+    /// Recomeça a medição depois de trocar de caminho.
+    pub fn restart(&mut self, max: u32) {
+        self.max_bitrate = max;
+        self.bitrate = START_BITRATE.min(max);
+        self.samples.clear();
+        self.sent_bytes = 0;
     }
 
     /// A confirmação vale para o quadro `id` e todos os anteriores.
@@ -185,11 +210,13 @@ impl Flow {
             if s.can_send(Instant::now()) {
                 return true;
             }
-            s = self
-                .changed
-                .wait_timeout(s, Duration::from_millis(50))
-                .unwrap()
-                .0;
+            let pause = s.next_at.saturating_duration_since(Instant::now());
+            let pause = if pause.is_zero() {
+                Duration::from_millis(50)
+            } else {
+                pause.min(Duration::from_millis(50))
+            };
+            s = self.changed.wait_timeout(s, pause).unwrap().0;
         }
     }
 }
@@ -269,5 +296,27 @@ mod tests {
         }
         assert!(!f.can_send(now + ms(100)));
         assert!(f.can_send(now + STALL + ms(1)));
+    }
+
+    #[test]
+    fn pace_holds_the_total() {
+        let start = Instant::now();
+        let mut f = FlowState::new(1_500_000, 60, start);
+        f.set_pace(Some(320_000), start);
+        let (mut t, mut id, mut bytes) = (start, 0, 0);
+        while t < start + Duration::from_secs(10) {
+            if f.can_send(t) {
+                f.on_sent(id, 3000, false, t);
+                f.on_ack(id, t + ms(1));
+                bytes += 3000;
+                id += 1;
+            }
+            t += ms(1);
+        }
+        let bps = bytes * 8 / 10;
+        assert!((300_000..=330_000).contains(&bps), "{bps}");
+        f.set_pace(None, t);
+        f.restart(16_000_000);
+        assert!(f.can_send(t) && f.bitrate() == START_BITRATE);
     }
 }

@@ -141,6 +141,8 @@ fn node(p: Pc) -> Result<Arc<Node>> {
             discoverable: true,
             perms: Perms::default(),
             trusted: Vec::new(),
+            internet: false,
+            relays: anyrust_core::internet::Relays::Public,
             force_relay: false,
         },
         Arc::new(p),

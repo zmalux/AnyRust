@@ -13,7 +13,8 @@ cd "$(dirname "$0")/.."
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}"
 TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
 JAR="$ANDROID_HOME/platforms/android-34/android.jar"
-ABIS="${ABIS:-arm64-v8a armeabi-v7a}"
+# Celulares antigos, de 32 bits: ABIS="arm64-v8a armeabi-v7a".
+ABIS="${ABIS:-arm64-v8a}"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 IFS=. read -r MA MI PA <<<"$VERSION"
 CODE=$((MA * 10000 + MI * 100 + PA))
@@ -71,6 +72,8 @@ find "$OUT/classes" -name '*.class' >"$OUT/classlist"
 
 (cd "$OUT/dex" && zip -q ../base.apk classes.dex)
 # Sem compressão: o Android carrega a biblioteca direto do APK.
+# Cópias soltas das dependências, que o app não carrega.
+find "$OUT/lib" -name 'libiroh*.so' -delete
 (cd "$OUT" && find lib -name '*.so' | zip -q -0 base.apk -@)
 
 KS="${ANYRUST_KEYSTORE:-$HOME/.android/debug.keystore}"

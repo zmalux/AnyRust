@@ -26,6 +26,11 @@ privado até a correção. Não abra uma issue pública com os detalhes.
   sem ela o sistema recusa cliques em janelas de administrador. Com ela, quem recebeu o
   controle também mexe nessas janelas. Para evitar, recuse o pedido ou desligue a opção
   em **Configurações**, **Geral e conexão**.
+- **Quem sabe o seu ID, pela internet.** O endereço usado para achar o aparelho é
+  calculado do ID. Quem sabe o ID consegue ver o IP do aparelho e atrapalhar que ele
+  seja achado, anunciando-se no lugar dele. Não consegue se passar por ele nem ver a
+  sessão: cada lado prova quem é com o próprio certificado, assinando um valor único
+  da conexão. Se isso importar, desligue o acesso pela internet.
 - **Um aparelho já invadido.** Um programa malicioso na mesma conta lê o que você lê.
 - **Primeira conexão sem senha.** O ID tem cerca de 33 bits, e alguém com recursos
   conseguiria gerar um igual. Use senha se isso importar para você.

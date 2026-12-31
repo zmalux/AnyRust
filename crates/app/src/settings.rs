@@ -17,6 +17,8 @@ pub struct Settings {
     #[serde(with = "sealed")]
     pub fixed_password: String,
     pub sharing: bool,
+    /// Conectar entre redes diferentes sem servidor próprio.
+    pub internet: bool,
     /// Windows: abrir como administrador, para controlar qualquer janela.
     pub admin: bool,
     /// Pergunta mesmo a quem sabe a senha.
@@ -111,6 +113,7 @@ impl Default for Settings {
             server: String::new(),
             fixed_password: String::new(),
             sharing: true,
+            internet: true,
             admin: true,
             ask_approval: false,
             interactive: true,

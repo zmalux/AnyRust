@@ -22,7 +22,7 @@ use rustls::{
 };
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::{DeviceId, Identity};
+use crate::Identity;
 
 /// O `ring` ainda não tem troca de chaves pós-quântica, daí o aviso do rustls.
 /// A alternativa exige um compilador C++ e CMake também para Android.
@@ -191,37 +191,6 @@ pub fn endpoint(socket: UdpSocket, server: Option<ServerConfig>) -> Result<Endpo
     let runtime = quinn::default_runtime().ok_or_else(|| anyhow!("sem runtime do tokio"))?;
     Endpoint::new(EndpointConfig::default(), server, socket, runtime)
         .context("não foi possível abrir a rede")
-}
-
-pub fn peer_id(conn: &quinn::Connection) -> Result<DeviceId> {
-    Ok(DeviceId::from_cert(&peer_cert(conn)?))
-}
-
-/// Impressão digital completa do certificado. O ID tem só 10 dígitos e dá para
-/// forjar com muito cálculo; isto não. É o que vale para lembrar de alguém.
-pub fn peer_fingerprint(conn: &quinn::Connection) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    let d = Sha256::digest(peer_cert(conn)?.as_ref());
-    Ok(d.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn peer_cert(conn: &quinn::Connection) -> Result<CertificateDer<'static>> {
-    let certs = conn
-        .peer_identity()
-        .and_then(|i| i.downcast::<Vec<CertificateDer<'static>>>().ok())
-        .ok_or_else(|| anyhow!("o outro lado não apresentou certificado"))?;
-    certs
-        .first()
-        .cloned()
-        .ok_or_else(|| anyhow!("certificado vazio"))
-}
-
-/// Valor único desta conexão TLS, usado para amarrar a senha a ela.
-pub fn channel_binding(conn: &quinn::Connection) -> Result<[u8; 32]> {
-    let mut out = [0u8; 32];
-    conn.export_keying_material(&mut out, b"anyrust auth v1", b"")
-        .map_err(|_| anyhow!("não foi possível derivar a chave da sessão"))?;
-    Ok(out)
 }
 
 pub fn canonical(a: SocketAddr) -> SocketAddr {

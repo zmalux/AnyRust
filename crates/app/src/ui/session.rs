@@ -459,7 +459,11 @@ impl SessionView {
             m if m < 140.0 => WARN,
             _ => RUST,
         };
-        let path = if s.relayed { "pelo servidor" } else { "direta" };
+        let path = if s.relayed {
+            "por um servidor, com imagem menor se ele for público"
+        } else {
+            "direta"
+        };
         ui.label(RichText::new(format!("{ms:.0} ms")).color(color))
             .on_hover_text(format!(
                 "Atraso estimado da imagem: {ms:.0} ms\nRede (ida e volta): {:.1} ms\nCodificar: {:.1} ms\nDecodificar: {:.1} ms\n{:.0} quadros por segundo, {:.1} Mb/s\nConexão {path}",
